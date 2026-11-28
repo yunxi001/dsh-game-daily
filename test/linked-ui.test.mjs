@@ -68,9 +68,28 @@ test('GUI 在实际运行和启用排班确认中展示容器回收说明，并�
       await ui.find(tree, (node) => node.type === 'button' && node.children.includes(label)).props.onClick();
     }
     assert.equal(prompts.length, 2);
-    for (const prompt of prompts) assert.match(prompt, /linkedJobClose/);
+    for (const prompt of prompts) {
+      assert.match(prompt, /linkedJobClose/);
+      assert.match(prompt, /linkedAiConsent/);
+      assert.match(prompt, /fixture-provider/);
+    }
     assert.equal(ui.requests.length, 0);
   } finally { f.dispose(); }
+});
+test('GUI 分别显示控制器、AI 生成与投递失败，重试只发送报告编号及阶段', async (t) => {
+  const f = fixture();
+  t.after(f.dispose);
+  const view = viewOf(f.config);
+  view.aiReport = { route: f.config.ai, items: { final: { generation: 'ready', delivery: 'failed', error: '模拟会话不可写入', text: '模型生成的联动评述' } } };
+  const ui = uiFixture(view);
+  const tree = ui.render();
+  for (const value of ['linkedResult', 'linkedAiReady', 'linkedAiFailed', 'linkedAiDelivery', '模拟会话不可写入', '模型生成的联动评述']) {
+    assert.match(JSON.stringify(tree), new RegExp(value));
+  }
+  await ui.find(tree, (node) => node.type === 'button' && node.children.includes('linkedAiRetry')).props.onClick();
+  assert.deepEqual(ui.requests.filter((item) => item.url.includes('/linked/')), [
+    { url: '/api/game-daily/linked/retry-ai', body: { runId: 'test-run', checkpoint: 'final' } },
+  ]);
 });
 test('旧版未包含容器回收说明的授权需要重新确认', () => {
   const f = fixture();

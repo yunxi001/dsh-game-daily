@@ -32,6 +32,7 @@ import { m7aFacts, m7aInstallInfo } from './lib/m7a.mjs';
 import { checkForUpdate, applyUpdate, readLocalVersion } from './lib/update.mjs';
 import { normalizeLinkedConfig, validateLinkedConfig } from './lib/linked-config.mjs';
 import { linkedView, registerLinked, startLinkedWorker, linkedDigest } from './lib/linked-host.mjs';
+import { createLinkedAiQueue, linkedAiView, suggestedLinkedAiRoute } from './lib/linked-ai.mjs';
 import { requestLinkedStop, linkedStatus } from './lib/linked-runner.mjs';
 
 export const name = 'game-daily';
@@ -183,6 +184,7 @@ export function apply(ctx) {
   const store = new Store({ dir: env.stateDir, taskPrefix: env.taskPrefix });
   const ready = store.load().catch(() => store.get());
   const logger = makeLogger(ctx);
+  const aiQueue = createLinkedAiQueue(ctx, env.stateDir);
 
   const tasksView = () => {
     const names = GAMES.map((game) => taskNameFor(env.taskPrefix, game.id));
@@ -225,6 +227,7 @@ export function apply(ctx) {
     const state = store.get();
     const tasks = tasksView();
     const runs = runsView();
+    const linked = linkedView(env.stateDir, state.linked, env.taskPrefix);
     return {
       ok: true,
       now: new Date().toISOString(),
@@ -232,7 +235,7 @@ export function apply(ctx) {
       profile: env.profile,
       dev: { devMode: env.devMode, stateDir: env.stateDir, taskPrefix: env.taskPrefix, pluginRoot: PLUGIN_ROOT },
       skillsRoot: env.skillsRoot,
-      linked: linkedView(env.stateDir, state.linked, env.taskPrefix),
+      linked: { ...linked, modelSuggestion: suggestedLinkedAiRoute(ctx), aiReport: linkedAiView(env.stateDir, linked.latest?.runId) },
       automation: {
         ...state.automation,
         taskPrefix: env.taskPrefix,
@@ -431,6 +434,12 @@ export function apply(ctx) {
       await ready;
       const body = await readBody(req);
       return requestLinkedStop(env.stateDir, body.runId);
+    },
+    'POST /linked/retry-ai': async (req) => {
+      await ready;
+      const body = await readBody(req);
+      if (typeof body.runId !== 'string') return { ok: false, error: '缺少联动报告编号' };
+      return aiQueue.reconcile({ retryRunId: body.runId, retryCheckpoint: body.checkpoint });
     },
     'GET /state': async () => {
       await ready;
@@ -802,6 +811,22 @@ export function apply(ctx) {
       clearTimeout(kick);
     };
   }, 'game-daily: 运行收尾轮询');
+
+  ctx.effect(() => {
+    const collect = async () => {
+      try {
+        await ready;
+        const result = await aiQueue.reconcile();
+        if (result.error && !result.busy) logger.log(`联动 AI 报告队列：${result.error}`);
+      } catch (error) { logger.log(`联动 AI 报告队列失败：${error.message}`); }
+    };
+    const timer = setInterval(collect, 15_000);
+    const kick = setTimeout(collect, 4000);
+    return () => {
+      clearInterval(timer);
+      clearTimeout(kick);
+    };
+  }, 'game-daily: 联动 AI 值守与投递');
 
   if (env.devMode) logger.log(`dev 模式：stateDir=${env.stateDir} taskPrefix=${env.taskPrefix}`);
   logger.log(`game-daily 已加载（state=${env.stateDir}，tasks=${env.taskPrefix}*）`);

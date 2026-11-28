@@ -4,7 +4,7 @@
 
 - Fork：https://github.com/yunxi001/dsh-game-daily ，分支 `feature/linked-game-daily`。
 - 基线：上游 `v0.3.13`，提交 `f742059b694cfedda605f5abb92ca21cdccd4373`。
-- 开发包版本 `0.3.14-linked.3`。在第三轮复测使用的 `67ea91f64fc981e4fc9773bdcc17c17eeb137a81` 上补充界面说明和人工恢复步骤。AI 值守与自动投递仍待用户决定。最终提交以交付消息及 `git rev-parse HEAD` 为准。
+- 开发包版本 `0.3.14-linked.4`。在 `67b8a166a699520c4f00ae125c02b3ebf9c0b51e` 上实现必需的 AI 值守、AI 报告和 DSH 自动投递。最终提交以交付消息及 `git rev-parse HEAD` 为准。
 - 与本机历史安装版比较：80 个随包路径中，79 个内容一致（允许 CRLF/LF 差异）；仅 `tools/bettergi-control/.gitignore` 未随 npm 安装包发布，无代码内容差异。
 - 未安装到 DSH profile，未注册、启用或删除真实 Windows 任务，未启动游戏，未修改真实电源/亮度或停止用户服务/进程。Fork 无上游 PR。
 - 当前仅开发与隔离自测完成，不能视为无人值守或真实游戏验收通过。
@@ -14,7 +14,8 @@
 | 文件 | 职责 |
 | --- | --- |
 | `client.js` | 现有设置页新增联动卡片，保存、确认并应用排班、确认真实运行、停止；两游戏超时、星期、补跑、守护和准备清单；分阶段结果和注册结果 |
-| `index.js`、`lib/linked-host.mjs` | 新增 `/linked/save`、`/linked/register`、`/linked/run`、`/linked/stop`，配置摘要授权，冲突检查，独立工作进程；单游戏停止入口转交联动控制器 |
+| `index.js`、`lib/linked-host.mjs` | `/linked/save`、`/linked/register`、`/linked/run`、`/linked/stop`、`/linked/retry-ai`，配置摘要授权，独立工作进程、报告轮询和手动重试 |
+| `lib/linked-ai.mjs` | 筛选同轮证据，通过 DSH 模型流生成阶段观察、最终报告，并写入每轮独立的 DSH 会话 |
 | `lib/linked-config.mjs`、`lib/state.mjs` | schema 2、旧数据迁移、配置规范化、排班周期、外层预算 |
 | `lib/linked-runner.mjs` | 严格串行控制器、同轮证据校验、超时、停止、周期去重、持久化阶段与中断恢复 |
 | `lib/linked-runtime.mjs`、`automation/linked-system.ps1`、`automation/linked-job.cs` | M7A/BetterGI 适配、收工终态、Windows 进程容器、身份与有限清理、输入采样、准备和亮度恢复 |
@@ -35,6 +36,7 @@
   "enabled": false,
   "schedule": { "time": "", "weekdays": "daily", "catchUp": true },
   "foregroundGuard": true,
+  "ai": { "provider": "", "model": "" },
   "timeouts": { "sr": 60, "genshin": 150 },
   "preparation": {
     "services": [], "programs": [],
@@ -60,6 +62,8 @@
 linked/latest.json                     当前或最近一轮
 linked/pending-recovery.json           待恢复轮次，保留至清理和恢复确认完成
 linked/<UUID>/report.json               完整联动报告
+linked/<UUID>/ai-{sr,genshin,final}.json AI 输入快照、生成结果与投递状态
+linked-report-sessions/                 DSH「联动日常报告」工作区路径
 linked/<UUID>/<game>-handle.json        本轮进程归属和证据指针
 linked/<UUID>/genshin-evidence.json     本轮 BetterGI 进程标准输出及诊断尾部
 linked/cycles/<周期摘要>                已开始的排班周期，不因失败删除
@@ -77,7 +81,14 @@ automation/lock-signals/<UUID>/         命名互斥辅助进程信号
 - BetterGI 从本轮直接启动的子进程输出读取配置选择和完成行。完成行只进入收工等待。退出码为 0、输出流关闭、进程快照确认本轮 BetterGI 退出、输出中没有后续错误、清理通过后才发布成功。共享日志里旧记录、轮转及外部写入均不计入证据。
 - 单游戏手动、单游戏定时、联动手动、联动定时和补跑共享同一状态目录的内核锁。控制器死亡后辅助进程释放内核句柄。联动在覆盖唯一旧报告前原子写入并刷新待恢复记录。任何单游戏入口持锁后检查待恢复记录及亮度快照，有残留或记录损坏时报错，避免进入旧的按名称清理路径。
 - 周期按 Windows 本地日历最近到期时点计算。`catchUp=false` 只接受一分钟触发窗口；已开始周期即使失败也不补跑，下一周期可正常开始。周期凭据不自动清除。
-- 联动当前由控制器在固定目录写入证据和分阶段结果。AI 值守与自动投递是原需求，当前未实现且尚未获用户确认豁免。恢复 AI 值守前需要核实真实宿主的工具权限与受控报告写入能力。单游戏仍走原报告入口。
+
+## AI 值守、报告与投递
+
+- 在联动设置选择并保存 DSH 模型服务 ID 和模型 ID，可以采纳当前 DSH 默认模型。确认执行时核对模型和数据范围。手动执行与启用排班必须绑定模型。已保存的旧确认需要重新授予。运行开始后，后续修改设置不会改变已开始轮次的模型路由。
+- 控制器仍负责完成判定、超时、停止、串行门禁及恢复。DSH 桌面端约每 15 秒读取证据，星铁和原神各生成一次观察，收尾后生成最终 AI 报告。错过运行阶段时按现存阶段记录生成回顾并标记。关闭 DSH 后停止实时值守，下次打开会处理尚未尝试的历史报告。
+- 模型请求仅包含固定字段：本轮 UUID、触发类型、阶段、控制器判定，及准备、已启动、工具收尾、清理和恢复状态。原始日志、错误正文、截图、路径、配置和凭据留在本机。直接调用 DSH `llm.stream`，显式传入空工具列表，没有代理工具执行循环。模型返回工具调用、无完成回执或不符合同轮状态与证据引用时，生成失败。模型评述供阅读，控制器事实供判定。
+- 插件把最终报告和所用证据写入 DSH「联动日常报告」工作区的本轮专属会话，写入使用稳定消息编号；会话创建和追加均不向 Agent 发送任务。插件只在宿主确认落盘或找到已完成的持久化历史时显示投递成功。阶段观察在设置页显示，沿用原来的独立游戏汇报入口。
+- 界面分别显示最近一轮的控制器结果、AI 生成和最终投递状态。生成失败或缺证据时保留状态，不显示为 AI 报告已生成；投递失败保留模型文本，可点「重试此阶段报告」，复用已经生成的报告。控制器仍按原有门禁运行。本版对失败没有自动重试；是否因 AI 失败暂停游戏和是否启用自动重试待用户确认。
 
 ## 超时及清理预算
 
@@ -117,7 +128,7 @@ node test/run.mjs
 ```powershell
 node test/check-syntax.mjs
 node test/smoke.mjs
-node --test test/linked.test.mjs test/linked-runtime.test.mjs test/linked-ui.test.mjs test/linked-lock.test.mjs test/linked-scheduler.test.mjs
+node --test test/linked.test.mjs test/linked-runtime.test.mjs test/linked-ui.test.mjs test/linked-lock.test.mjs test/linked-scheduler.test.mjs test/linked-ai.test.mjs
 ```
 
 `npm test` 等价于 `node test/run.mjs`。某些本机沙箱中 `npm.ps1` 会对用户 npm 目录打印权限错误，可直接使用上述 Node 入口。
@@ -131,6 +142,8 @@ node --test test/linked.test.mjs test/linked-runtime.test.mjs test/linked-ui.tes
 第三轮独立验证覆盖 `0.3.14-linked.2` 的 43 项运行时模拟和语法检查，均通过。该轮未独立运行开发方此前的 159 项套件，也未运行原生 Job 夹具。
 
 `0.3.14-linked.3` 的说明与确认界面可只运行 `node --test test/linked-ui.test.mjs` 复测。它使用假的界面和 HTTP 连接，不启动联动。运行时模拟可继续使用 `node test/linked-runtime.test.mjs`。确认弹窗的回归选择取消，核对没有发出执行或注册请求。
+
+`0.3.14-linked.4` 开发自测 `node test/run.mjs` 通过语法检查、31 项冒烟及 144 项联动测试。报告回归可运行 `node --test test/linked-ai.test.mjs test/linked-ui.test.mjs`。测试使用隔离目录、假模型流和假会话存储，验证值守、同轮白名单、工具调用拒绝、失效证据、投递失败与重试去重。本机 DSH `0.2.2-rc.5` 安装包中的 V4 会话格式验证器也离线接受了报告事件样本。
 
 | 验证项 | 方法/结果 | 实测范围 |
 | --- | --- | --- |
@@ -167,7 +180,7 @@ node --test test/linked.test.mjs test/linked-runtime.test.mjs test/linked-ui.tes
 
 ## 未验证与限制（独立测试重点）
 
-- 尚未在 DSH 安装或渲染真实页面，未验证宿主版本或界面报告显示。联动 AI 值守目前移除。
+- 尚未安装此版，未验证真实 DSH 设置页、实际模型请求、凭据可用性、运行时权限隔离、侧栏展示和自动投递。已核对本机 DSH `0.2.2-rc.5` 的模型流、工作区、会话事件和落盘接口，其他宿主版本仍需核对。
 - Windows 内核锁与模拟注册脚本已测试；真实任务权限、交互式登录、睡眠后补跑、计划任务 525 分钟限时和多会话/提权跨上下文互斥未测试。
 - M7A `--help` 和实际记录字段只读核验过，完整运行时父子进程链、活动编号、退出时序和日志仍未实测。捕捉不到本轮父子关系时会安全阻断，而不是认领未知游戏进程；预存 GUI 也会被保守拒绝。
 - 本机 BetterGI 可执行文件的 ProductVersion 是 `0.67.0`。已核对同版本 `App.xaml.cs` 控制台模板和 `GameTask/OneDragon/OneDragonTask.cs` 的完成标记先于收工动作。可在无需启动游戏的环境核对版本、代码以及用替身输出验证协议，无法据此确认发行版重定向的实际输出时序。启动后到 BetterGI 读配置之间仍存在外部并发编辑窗口，插件无法对 BetterGI 的读取做原子锁定。

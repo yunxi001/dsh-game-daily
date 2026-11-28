@@ -16,6 +16,13 @@ window.__ModuleLoader__.load({
         linkedSr: '星铁超时（分钟）', linkedGenshin: '原神超时（分钟）', linkedOuter: '外层时限（分钟）', linkedConflict: '独立排班冲突', linkedNoConflict: '未发现已知独立排班冲突（不覆盖其他任务）',
         linkedConfirm: '此操作将真实启动游戏或修改 Windows 排班，并按下列清单准备系统。请核对：', linkedSaveFirst: '请先保存联动设置再执行', linkedSaved: '联动配置已保存，尚未应用排班', linkedResult: '最近联动结果', linkedRegistration: '排班注册结果',
         linkedFinishing: '等待 BetterGI 完成收工并退出',
+        linkedAi: 'AI 值守与报告',
+        linkedAiProvider: 'DSH 模型服务 ID', linkedAiModel: '模型 ID', linkedAiDefault: '使用当前 DSH 默认模型',
+        linkedAiConsent: '所选模型服务会收到本轮编号、阶段、结果、清理与恢复状态。日志、截图、路径和凭据不会发送。实时值守需要 DSH 桌面端保持运行。',
+        linkedAiPolicy: 'AI 或投递失败会在此显示，可手动重试。游戏按控制器的原有门禁运行。',
+        linkedAiReport: 'AI 生成状态', linkedAiDelivery: '最终报告投递', linkedAiRetry: '重试此阶段报告', linkedAiRetryDone: '重试请求已处理，请查看状态',
+        linkedAiOpen: '打开汇报会话', linkedAiRetrospective: '阶段回顾', linkedAiSr: '星铁阶段观察', linkedAiGenshin: '原神阶段观察', linkedAiFinal: '最终 AI 报告',
+        linkedAiPending: '待处理', linkedAiGenerating: '生成中或上次生成中断', linkedAiSending: '投递中或上次投递中断', linkedAiReady: '已生成', linkedAiWaiting: '待生成报告', linkedAiFailed: '失败', linkedAiDelivered: '已确认写入 DSH 会话', linkedAiNoEvidence: '同轮证据未核实',
         linkedProcessHelp: '进程清理与中断恢复',
         linkedJobClose: '最后一个联动进程容器句柄关闭时，Windows 会结束容器内全部进程，包括游戏工具在容器内启动的辅助程序。容器外进程可能需要人工核对。',
         linkedIdentityReview: '若上次启动在身份确认前中断，请先暂停联动排班。在任务管理器「详细信息」和工具界面中核对上次的游戏、助手、启动器及辅助程序，再比对运行记录中的进程路径与启动时间。保留待恢复记录交给维护者核对。',
@@ -108,6 +115,13 @@ window.__ModuleLoader__.load({
         linkedSr: 'Star Rail timeout (min)', linkedGenshin: 'Genshin timeout (min)', linkedOuter: 'Outer limit (min)', linkedConflict: 'Independent schedule conflict', linkedNoConflict: 'No known independent schedule conflict (other tasks are kept)',
         linkedConfirm: 'This will run real games or change Windows scheduling and prepare the system using the following settings. Review:', linkedSaveFirst: 'Save linked settings first', linkedSaved: 'Linked settings saved; schedule not applied', linkedResult: 'Latest linked result', linkedRegistration: 'Schedule registration result',
         linkedFinishing: 'Waiting for BetterGI to finish and exit',
+        linkedAi: 'AI monitoring and reports',
+        linkedAiProvider: 'DSH provider ID', linkedAiModel: 'Model ID', linkedAiDefault: 'Use the current DSH default model',
+        linkedAiConsent: 'The selected provider receives the current run ID, stages, outcomes, cleanup and restoration status. Logs, screenshots, paths and credentials are excluded. Keep DSH Desktop running for live monitoring.',
+        linkedAiPolicy: 'AI and delivery errors appear here and can be retried manually. The controller’s game gates still apply.',
+        linkedAiReport: 'Generation status', linkedAiDelivery: 'Final report delivery', linkedAiRetry: 'Retry this report', linkedAiRetryDone: 'Retry processed. See the updated status.',
+        linkedAiOpen: 'Open report conversation', linkedAiRetrospective: 'Retrospective', linkedAiSr: 'Star Rail observation', linkedAiGenshin: 'Genshin observation', linkedAiFinal: 'Final AI report',
+        linkedAiPending: 'Pending', linkedAiGenerating: 'Generating or previously interrupted', linkedAiSending: 'Sending or previously interrupted', linkedAiReady: 'Generated', linkedAiWaiting: 'Waiting for generation', linkedAiFailed: 'Failed', linkedAiDelivered: 'Persisted to DSH conversation', linkedAiNoEvidence: 'Same-run evidence unverified',
         linkedProcessHelp: 'Process cleanup and recovery',
         linkedJobClose: 'When the last handle to the linked run’s job object closes, Windows ends every process in it, including helpers started by the game tools. Processes outside the job may need a manual check.',
         linkedIdentityReview: 'If the previous launch stopped before process identities were verified, pause the linked schedule. In Task Manager and the game tools, check the previous run’s games, tools, launchers, and helpers against the paths and start times in the run record. Keep the pending recovery record for review.',
@@ -564,7 +578,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function LinkedPanel({ t, view, reload }) {
+    function LinkedPanel({ t, view, reload, clientCtx }) {
       const [draft, setDraft] = React.useState(view.config);
       const [dirty, setDirty] = React.useState(false);
       const [busy, setBusy] = React.useState(false);
@@ -588,7 +602,7 @@ window.__ModuleLoader__.load({
         if (busy) return;
         if (action !== 'save' && action !== 'stop' && dirty) { setMessage(t('linkedSaveFirst')); return; }
         if (action === 'register' || action === 'run') {
-          const jobNotice = action === 'run' || draft.enabled ? `\n\n${t('linkedJobClose')}` : '';
+          const jobNotice = action === 'run' || draft.enabled ? `\n\n${t('linkedJobClose')}\n\n${t('linkedAiConsent')}\n${t('linkedAiPolicy')}` : '';
           const explanation = `${t('linkedConfirm')}\n${JSON.stringify(draft, null, 2)}\n${t('linkedConflict')}: ${(view.conflicts || []).join(', ') || '—'}${jobNotice}`;
           if (!window.confirm(explanation)) return;
         }
@@ -606,6 +620,17 @@ window.__ModuleLoader__.load({
       };
       const number = (label, key) => h('div', { className: 'gd-field' }, h('label', null, label), h('input', { type: 'number', min: 5, max: 1440, value: draft.timeouts[key], onChange: (event) => change({ timeouts: { ...draft.timeouts, [key]: Number(event.target.value) } }) }));
       const latest = view.latest;
+      const retryAi = async (checkpoint) => {
+        setBusy(true);
+        try {
+          await api('/linked/retry-ai', { method: 'POST', body: JSON.stringify({ runId: latest.runId, checkpoint }) });
+          setMessage(t('linkedAiRetryDone'));
+        } catch (error) { setMessage(error.message); }
+        finally { setBusy(false); await reload(true); }
+      };
+      const aiRouteField = (key, label, maxLength) => h('label', null, t(label), h('input', { value: draft.ai?.[key] || '', maxLength, onChange: (event) => change({ ai: { ...draft.ai, [key]: event.target.value } }) }));
+      const aiReport = view.aiReport;
+      const aiStatus = (status) => t({ pending: 'linkedAiPending', generating: 'linkedAiGenerating', sending: 'linkedAiSending', ready: 'linkedAiReady', waiting: 'linkedAiWaiting', failed: 'linkedAiFailed', delivered: 'linkedAiDelivered', 'no-evidence': 'linkedAiNoEvidence' }[status] || 'linkedAiPending');
       return h('section', { className: 'gd-card', 'aria-label': t('linkedTitle') },
         h('h3', null, t('linkedTitle')), h('p', { className: 'gd-hint' }, t('linkedHint')),
         h(ToggleRow, { label: t('linkedEnable'), on: draft.enabled, onChange: (enabled) => change({ enabled }) }),
@@ -618,6 +643,11 @@ window.__ModuleLoader__.load({
         h(ToggleRow, { label: t('foregroundGuard'), on: draft.foregroundGuard, onChange: (foregroundGuard) => change({ foregroundGuard }) }),
         number(t('linkedSr'), 'sr'), number(t('linkedGenshin'), 'genshin'),
         h('p', null, `${t('linkedOuter')}: ${draft.timeouts.sr + draft.timeouts.genshin + 45}`),
+        h('h4', null, t('linkedAi')),
+        h('div', { className: 'gd-field' }, aiRouteField('provider', 'linkedAiProvider', 120), aiRouteField('model', 'linkedAiModel', 160)),
+        view.modelSuggestion ? h('button', { className: 'gd-btn', onClick: () => change({ ai: view.modelSuggestion }) }, t('linkedAiDefault')) : null,
+        h('p', { className: 'gd-hint' }, t('linkedAiConsent')),
+        h('p', { className: 'gd-hint' }, t('linkedAiPolicy')),
         h('h4', null, t('linkedPrepare')),
         h('label', null, t('linkedServices'), h('textarea', { rows: 3, value: serviceText, onChange: (event) => { setServiceText(event.target.value); setDirty(true); } })),
         h('label', null, t('linkedPrograms'), h('textarea', { rows: 3, value: programText, onChange: (event) => { setProgramText(event.target.value); setDirty(true); } })),
@@ -637,7 +667,26 @@ window.__ModuleLoader__.load({
         message ? h('p', { role: 'status' }, message) : null,
         view.workerResult?.ok === false || view.launchError ? h('p', { role: 'alert' }, view.launchError?.error || view.workerResult.error) : null,
         view.registration ? h('details', null, h('summary', null, t('linkedRegistration')), h('pre', null, JSON.stringify(view.registration, null, 2))) : null,
-        latest ? h('div', null, h('h4', null, t('linkedResult')), h('p', null, `${latest.status} · ${latest.phase || ''} · ${latest.error || ''}`), (latest.stages || []).map((stage) => h('p', { key: stage.game }, `${stage.game}: ${stage.status} · ${stage.phase === 'finishing' ? t('linkedFinishing') : stage.phase} · ${stage.cleanup?.ok ? '✓' : stage.cleanup ? '✗' : '…'} · ${stage.error || ''}`)), h('details', null, h('summary', null, latest.runId), h('pre', { style: { maxHeight: '400px', overflow: 'auto' } }, JSON.stringify(latest, null, 2)))) : null
+        latest ? h('div', null, h('h4', null, t('linkedResult')), h('p', null, `${latest.status} · ${latest.phase || ''} · ${latest.error || ''}`), (latest.stages || []).map((stage) => h('p', { key: stage.game }, `${stage.game}: ${stage.status} · ${stage.phase === 'finishing' ? t('linkedFinishing') : stage.phase} · ${stage.cleanup?.ok ? '✓' : stage.cleanup ? '✗' : '…'} · ${stage.error || ''}`)), h('details', null, h('summary', null, latest.runId), h('pre', { style: { maxHeight: '400px', overflow: 'auto' } }, JSON.stringify(latest, null, 2)))) : null,
+        aiReport ? h('div', { 'aria-label': t('linkedAi') },
+          h('p', null, `${aiReport.route.provider} / ${aiReport.route.model}`),
+          [['sr', 'linkedAiSr'], ['genshin', 'linkedAiGenshin'], ['final', 'linkedAiFinal']].map(([checkpoint, label]) => {
+            const item = aiReport.items[checkpoint];
+            if (!item && checkpoint !== 'final') return null;
+            const canRetry = ['failed', 'generating', 'no-evidence'].includes(item?.generation) || ['failed', 'sending'].includes(item?.delivery);
+            return h('section', { key: checkpoint },
+              h('h4', null, t(label), item?.retrospective ? ` · ${t('linkedAiRetrospective')}` : ''),
+              h('p', null, `${t('linkedAiReport')} · ${aiStatus(item?.generation)}`),
+              checkpoint === 'final' ? h('p', null, `${t('linkedAiDelivery')} · ${aiStatus(item?.delivery || 'waiting')}`) : null,
+              item?.error ? h('p', { role: 'alert' }, item.error) : null,
+              item?.text ? h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, item.text) : null,
+              canRetry ? h('button', { className: 'gd-btn', disabled: busy, onClick: () => retryAi(checkpoint) }, t('linkedAiRetry')) : null,
+              item?.sessionId ? h('p', null,
+                typeof clientCtx?.sessions?.open === 'function' ? h('button', { className: 'gd-btn', onClick: () => clientCtx.sessions.open(item.sessionId) }, t('linkedAiOpen')) : null,
+                h('code', null, item.sessionId)) : null
+            );
+          })
+        ) : null
       );
     }
 
@@ -934,7 +983,7 @@ window.__ModuleLoader__.load({
         ),
         error ? h('p', { className: 'gd-hint' }, `${t('error')}: ${error}`) : null,
         updateBlock,
-        state?.linked ? h(LinkedPanel, { t, view: state.linked, reload: load }) : null,
+        state?.linked ? h(LinkedPanel, { t, view: state.linked, reload: load, clientCtx }) : null,
         h('div', { className: 'gd-tabs', role: 'tablist' }, tabs.map((item) =>
           h('button', {
             key: item.id,

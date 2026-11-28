@@ -10,6 +10,7 @@ export function fixture(options = {}) {
   const config = defaultLinkedConfig();
   config.timeouts = { sr: 210, genshin: 270 };
   config.enabled = true;
+  config.ai = { provider: 'fixture-provider', model: 'fixture-model' };
   config.schedule.time = '08:00';
   let time = new Date('2026-11-28T09:00:00+08:00').getTime();
   const events = [];
