@@ -46,6 +46,8 @@ const invalidResults = {
   '任务仍活动': () => ({ running: true }),
   '任务活动未知': () => ({ running: undefined }),
   '缺结束时间': (r) => ({ record: { ...r.record, ended_at: '' } }),
+  '缺 PID': (r) => ({ record: { ...r.record, pid: undefined } }),
+  '创建时间字段类型错误': (r) => ({ record: { ...r.record, pid_create_time: '123' } }),
   '结束早于开始': (r) => ({ record: { ...r.record, ended_at: '2020-01-01T00:00:00Z' } }),
   '缺游戏启动证据': () => ({ gameStartedAt: null }),
 };
@@ -128,7 +130,7 @@ test('授权绑定确切清单与 scope，修改后失效', () => {
   const f = fixture(); try { assert.throws(() => authorizeLinked(f.stateDir, f.config, 'run', false)); authorizeLinked(f.stateDir, f.config, 'run', true); assert.doesNotThrow(() => checkLinkedAuthorization(f.stateDir, f.config, 'run')); assert.throws(() => checkLinkedAuthorization(f.stateDir, f.config, 'schedule')); f.config.preparation.services = [{ name: 'NewService', critical: true }]; assert.throws(() => checkLinkedAuthorization(f.stateDir, f.config, 'run')); } finally { f.dispose(); }
 });
 test('计划仅包含一个联动任务，外层 525，不改变单游戏', () => { const f = fixture(); try { const plan = linkedTaskPlan(f.stateDir, f.config, { taskPrefix: 'isolated-', profile: 'headless' }); assert.equal(plan.games.length, 1); assert.equal(plan.games[0].timeoutMin, 525); assert.equal(plan.games[0].taskName, 'isolated-linked'); assert.match(plan.runnerScript, /run-linked.mjs$/); } finally { f.dispose(); } });
-test('真实命令入口没有授权就拒绝，不调用运行时', () => { const f = fixture(); try { fs.writeFileSync(path.join(f.stateDir, 'state.json'), JSON.stringify({ linked: f.config })); const result = spawnSync(process.execPath, ['automation/run-linked.mjs', '--state-dir', f.stateDir], { encoding: 'utf8' }); assert.equal(result.status, 1); assert.match(result.stderr, /尚未获得真实执行确认/); assert.ok(!fs.existsSync(path.join(f.stateDir, 'automation', 'execution.lock'))); } finally { f.dispose(); } });
+test('真实命令入口没有授权就拒绝，不调用运行时', () => { const f = fixture(); try { fs.writeFileSync(path.join(f.stateDir, 'state.json'), JSON.stringify({ linked: f.config })); const result = spawnSync(process.execPath, ['automation/run-linked.mjs', '--state-dir', f.stateDir], { encoding: 'utf8' }); if (result.error) throw result.error; assert.equal(result.status, 1, result.stderr); assert.match(result.stderr, /尚未获得真实执行确认/); assert.ok(!fs.existsSync(path.join(f.stateDir, 'automation', 'execution.lock'))); } finally { f.dispose(); } });
 test('清理超过预算即使返回成功仍阻断，不挤占原神有效时长', async () => {
   const f = fixture(); try { f.runtime.cleanup = async () => { f.advance(6 * 60_000); return { ok: true }; }; const report = await f.run(); assert.equal(report.ok, false); assert.match(report.error, /清理超过/); assert.ok(!f.events.includes('start:genshin')); } finally { f.dispose(); }
 });
@@ -141,8 +143,48 @@ test('运行期间丢失锁时中止并清理', async () => {
 });
 test('M7A 秒精度时间在本轮同一秒内有效，前一秒记录仍拒绝', () => {
   const startedAt = Date.parse('2026-11-28T01:00:00.900Z');
-  const record = { run_id: 'bound', task: 'main', status: 'success', exit_code: 0, started_at: '2026-11-28T01:00:00Z', ended_at: '2026-11-28T01:02:00Z' };
+  const record = { run_id: 'bound', task: 'main', status: 'success', exit_code: 0, pid: 200, pid_create_time: startedAt / 1000, started_at: '2026-11-28T01:00:00Z', ended_at: '2026-11-28T01:02:00Z' };
   const context = { runId: 'bound', startedAt, running: false, exitCode: 0 };
   assert.equal(validateM7aResult(record, context), '');
   assert.match(validateM7aResult({ ...record, started_at: '2026-11-28T00:59:59Z' }, context), /旧轮次/);
+});
+test('两次恢复失败均保持阻断，恢复成功后才能准备下一轮', async () => {
+  const options = { recoverOk: false };
+  const f = fixture(options);
+  try {
+    const dir = path.join(f.stateDir, 'linked');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify({ runId: 'old-run', status: 'running', stages: [] }));
+    assert.equal((await f.run()).ok, false);
+    assert.equal((await f.run()).ok, false);
+    assert.deepEqual(f.events, ['recover', 'recover']);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'pending-recovery.json'))).runId, 'old-run');
+    options.recoverOk = true;
+    assert.equal((await f.run()).ok, true);
+    assert.equal(f.events[2], 'recover');
+    assert.equal(f.events[3], 'prepare');
+    assert.equal(fs.existsSync(path.join(dir, 'pending-recovery.json')), false);
+  } finally { f.dispose(); }
+});
+for (const name of ['latest.json', 'pending-recovery.json']) test(`损坏 ${name} 保留原文件并阻断启动`, async () => {
+  const f = fixture();
+  try {
+    const dir = path.join(f.stateDir, 'linked');
+    fs.mkdirSync(dir);
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, '{bad');
+    assert.match((await f.run()).error, /恢复记录无法读取/);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{bad');
+    assert.deepEqual(f.events, []);
+  } finally { f.dispose(); }
+});
+test('当轮清理失败写入待恢复，下一轮先恢复且失败时不准备', async () => {
+  const f = fixture({ cleanupOk: false, recoverOk: false });
+  try {
+    const first = await f.run();
+    assert.equal(first.ok, false);
+    f.events.length = 0;
+    assert.equal((await f.run()).ok, false);
+    assert.deepEqual(f.events, ['recover']);
+  } finally { f.dispose(); }
 });

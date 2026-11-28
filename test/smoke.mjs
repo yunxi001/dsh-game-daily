@@ -18,7 +18,7 @@ import { inspectZzzInstall, zzzHealthSync, zzzBaseUrl, zzzInstallTargets, ensure
 import { compareVersions, readLocalVersion, readPackage } from '../lib/update.mjs';
 import { appendSession } from '../lib/install.mjs';
 import { inspectM7aInstallRoot, extractJson, m7aFacts, DEFAULT_M7A_TASK, exitMeaning } from '../lib/m7a.mjs';
-import { inspectMaaInstallRoot, maaInstallInfo, maaDailyConfig, maaConfigList, maaFacts, isBh3Running, ensureBh3Running, bh3ExePath, maaLeylineConfig, maaSetTaskChecked, ensureMaaExitTask, MAA_EXIT_TASK_NAME } from '../lib/maa.mjs';
+import { inspectMaaInstallRoot, maaInstallInfo, maaDailyConfig, maaConfigList, maaFacts, bh3ExePath, maaLeylineConfig, maaSetTaskChecked, ensureMaaExitTask, MAA_EXIT_TASK_NAME } from '../lib/maa.mjs';
 import { stateDir, pointerPath, readPointer, writePointer, normalizeRoot, dedupe, inspectBettergiRoot, bettergiInfo, bettergiRoot, gameExe, gameExeCandidates, BETTERGI_ROOT_DEFAULT } from '../lib/gamepaths.mjs';
 
 const results = [];
@@ -792,11 +792,8 @@ check('maa-bbb 集成（识宝小助手）', () => {
     if (typeof ensureMaaExitTask !== 'function') throw new Error('缺 ensureMaaExitTask');
     const noTask = maaSetTaskChecked(info.root, daily.id, '__no_such_task__', true);
     if (noTask.ok) throw new Error('未知任务应返回 ok:false');
-    // 游戏已在跑时 ensureBh3Running 必须 already:true 且不重复启动
-    if (isBh3Running()) {
-      const r = ensureBh3Running({ waitMs: 1000 });
-      if (!r.ok || !r.already) throw new Error('游戏已在跑时应 already:true');
-    } else if (bh3ExePath()) {
+    // 冒烟只校验路径。探活后再调启动入口仍有竞态，会误启动真实游戏。
+    if (bh3ExePath()) {
       if (!/BH3\.exe$/i.test(bh3ExePath())) throw new Error('bh3ExePath 应指向 BH3.exe');
     }
   }

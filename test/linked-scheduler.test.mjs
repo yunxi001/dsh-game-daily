@@ -16,6 +16,7 @@ test('真实 PowerShell 解释注册脚本，所有调度接口用 mock：525 �
     const plan = linkedTaskPlan(f.stateDir, f.config, { taskPrefix: 'isolated-', profile: 'headless' });
     fs.writeFileSync(path.join(f.stateDir, 'automation', 'linked-tasks.json'), JSON.stringify(plan));
     const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', wrapper, '-StateDir', f.stateDir, '-ScriptPath', script], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
+    if (result.error) throw result.error;
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.ok(fs.existsSync(path.join(f.stateDir, 'settings-captured.json')), result.stderr || result.stdout);
     assert.equal(json(path.join(f.stateDir, 'settings-captured.json')).Minutes, 525);

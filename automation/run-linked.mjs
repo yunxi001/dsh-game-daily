@@ -17,7 +17,7 @@ try {
   const trigger = argument('--trigger', 'schedule');
   const config = normalizeLinkedConfig(readJsonSafe(path.join(stateDir, 'state.json'))?.linked);
   checkLinkedAuthorization(stateDir, config, trigger === 'manual' ? 'run' : 'schedule');
-  const result = await runLinked({ stateDir, config, trigger, runtime: createLinkedRuntime({ stateDir, profile: argument('--profile', 'headless') }) });
+  const result = await runLinked({ stateDir, config, trigger, runtime: createLinkedRuntime({ stateDir }) });
   writeJson(path.join(stateDir, 'linked', 'worker-result.json'), { ...result, returnedAt: new Date().toISOString() });
   process.stdout.write(`${JSON.stringify(result)}\n`);
   process.exitCode = result.ok || result.skipped ? 0 : 1;

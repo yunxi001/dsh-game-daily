@@ -11,8 +11,10 @@ public class LinkedDesktop {
   [DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(uint f, bool i, uint a);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool GetUserObjectInformation(IntPtr h, int n, System.Text.StringBuilder b, int l, out int needed);
   [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr h);
-  [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
 }
 '@
 function Snapshot {
@@ -110,12 +112,28 @@ try {
       }
       @{ok=$true; instance=$monitor.InstanceName; value=[int]$monitor.CurrentBrightness}
     }
-    'release-input' {
-      foreach ($key in 8..254) { [LinkedDesktop]::keybd_event([byte]$key,0,2,[UIntPtr]::Zero) }
-      [LinkedDesktop]::mouse_event(84,0,0,0,[UIntPtr]::Zero)
-      [LinkedDesktop]::mouse_event(256,0,0,1,[UIntPtr]::Zero)
-      [LinkedDesktop]::mouse_event(256,0,0,2,[UIntPtr]::Zero)
-      @{ok=$true}
+    'focus' {
+      $process = Get-Process -Id ([int]$request.pid) -ErrorAction SilentlyContinue
+      if (-not $process) { @{ok=$true; focused=$false}; break }
+      $handle = $process.Handle
+      if ([Math]::Abs($process.StartTime.ToUniversalTime().Ticks - ([datetime]$request.birth).ToUniversalTime().Ticks) -gt 9 -or $process.Path -ine $request.path) { throw '前台守护的进程身份已变化' }
+      $window = $process.MainWindowHandle
+      [uint32]$windowPid = 0
+      if ($window -eq [IntPtr]::Zero -or [LinkedDesktop]::GetWindowThreadProcessId($window, [ref]$windowPid) -eq 0 -or $windowPid -ne $process.Id -or $process.HasExited) { @{ok=$true; focused=$false}; break }
+      @{ok=$true; focused=([LinkedDesktop]::GetForegroundWindow() -eq $window -or [LinkedDesktop]::SetForegroundWindow($window))}
+    }
+    'input-idle' {
+      # 锁屏或切换桌面时，零值不能证明输入已释放。
+      $desktop = [LinkedDesktop]::OpenInputDesktop(0, $false, 1)
+      if ($desktop -eq [IntPtr]::Zero) { throw '无法读取交互桌面输入状态' }
+      try {
+        $name = New-Object Text.StringBuilder 256
+        $needed = 0
+        if (-not [LinkedDesktop]::GetUserObjectInformation($desktop, 2, $name, 512, [ref]$needed) -or $name.ToString() -ne 'Default') { throw '当前桌面无法核验输入状态' }
+        $idle = $true
+        foreach ($key in 1..254) { if ([LinkedDesktop]::GetAsyncKeyState($key) -lt 0) { $idle = $false; break } }
+        @{ok=$true; idle=$idle}
+      } finally { [LinkedDesktop]::CloseDesktop($desktop) | Out-Null }
     }
     default { throw '未知系统操作' }
   }
