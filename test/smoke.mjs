@@ -242,12 +242,8 @@ Promise.resolve()
       for (const id of keys) {
         if (typeof running[id] !== 'boolean') throw new Error(`runningGames().${id} 不是布尔`);
       }
-      // 只对「确认没在运行」的游戏做一次空关闭，验证 taskkill 的成功判定逻辑。
-      if (running.zzz === false) {
-        const closed = closeGame('zzz');
-        if (!closed || closed.ok !== true) throw new Error(`closeGame 空调用应成功：${JSON.stringify(closed)}`);
-        if (Array.isArray(closed.closed) && closed.closed.length) throw new Error('没运行却报告关掉了进程');
-      }
+      // 读取与关闭之间可能有新游戏启动；隔离自测禁止调用真实关闭入口。
+      if (typeof closeGame !== 'function') throw new Error('缺少兼容的关闭入口');
       return keys.map((id) => `${id}:${running[id] ? 'running' : 'idle'}`).join(' ');
     });
     await checkAsync('skill install helpers', async () => {

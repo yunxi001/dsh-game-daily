@@ -1,15 +1,20 @@
-param(
+﻿param(
   [Parameter(Mandatory = $true)][string]$StateDir,
   [switch]$DryRun,
   [switch]$Remove,
   [switch]$All,
-  [switch]$NoElevate
+  [switch]$NoElevate,
+  [switch]$LinkedOnly
 )
 
 $ErrorActionPreference = 'Stop'
 $autoDir = Join-Path $StateDir 'automation'
 $cfgPath = Join-Path $autoDir 'tasks.json'
 $resultPath = Join-Path $autoDir 'register-result.json'
+if ($LinkedOnly) {
+  $cfgPath = Join-Path $autoDir 'linked-tasks.json'
+  $resultPath = Join-Path $autoDir 'linked-register-result.json'
+}
 $logPath = Join-Path $autoDir 'register.log'
 
 New-Item -ItemType Directory -Force -Path $autoDir | Out-Null
@@ -25,6 +30,14 @@ function Write-Result($value) {
   Set-Content -Path $resultPath -Value $json -Encoding UTF8
 }
 
+function Get-LinkedTaskChecked([string]$name) {
+  try { return Get-ScheduledTask -TaskName $name -ErrorAction Stop }
+  catch {
+    if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { return $null }
+    throw
+  }
+}
+
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principalCheck = New-Object Security.Principal.WindowsPrincipal($identity)
 $isAdmin = $principalCheck.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -35,6 +48,7 @@ if (-not $isAdmin -and -not $DryRun.IsPresent -and -not $NoElevate.IsPresent) {
   $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-StateDir', $StateDir)
   if ($Remove.IsPresent) { $argList += '-Remove' }
   if ($All.IsPresent) { $argList += '-All' }
+  if ($LinkedOnly.IsPresent) { $argList += '-LinkedOnly' }
   try {
     $exe = (Get-Process -Id $PID).Path
     $child = Start-Process -FilePath $exe -Verb RunAs -ArgumentList $argList -PassThru -WindowStyle Hidden
@@ -65,6 +79,8 @@ $failed = 0
 $userName = $identity.Name
 
 foreach ($game in $games) {
+  # 联动注册只处理自己的一个任务，绝不触及单游戏任务。
+  if ($LinkedOnly -and ($game.id -ne 'linked' -or $game.taskName -ne ($cfg.taskPrefix + 'linked'))) { throw '联动注册配置包含其他任务' }
   $entry = [ordered]@{
     id = [string]$game.id
     taskName = [string]$game.taskName
@@ -80,9 +96,11 @@ foreach ($game in $games) {
     $results += $entry
     continue
   }
-  $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+  $existing = $null
   $shouldRemove = $Remove.IsPresent -or ($game.enabled -ne $true)
   try {
+    if ($LinkedOnly) { $existing = Get-LinkedTaskChecked $taskName }
+    else { $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue }
     if ($shouldRemove) {
       if ($existing) {
         if ($DryRun.IsPresent) {
@@ -115,10 +133,10 @@ foreach ($game in $games) {
           7 { $names += 'Sunday' }
         }
       }
-      $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $names -At $at
+      $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $names -At $at -ErrorAction Stop
       $entry.action = 'weekly'
     } else {
-      $trigger = New-ScheduledTaskTrigger -Daily -At $at
+      $trigger = New-ScheduledTaskTrigger -Daily -At $at -ErrorAction Stop
       $entry.action = 'daily'
     }
 
@@ -138,12 +156,20 @@ foreach ($game in $games) {
     if ($budget -le 0) { $budget = 90 }
     $argument = '"{0}" --game {1} --state-dir "{2}" --profile {3} --mode {4} --timeout-min {5}' -f $runner, $game.id, $StateDir, ([string]$cfg.profile), $mode, $budget
     if ($cfg.skillsRoot) { $argument += ' --skills-root "{0}"' -f [string]$cfg.skillsRoot }
-    $action = New-ScheduledTaskAction -Execute $nodeExe -Argument $argument -WorkingDirectory $StateDir
+    $action = New-ScheduledTaskAction -Execute $nodeExe -Argument $argument -WorkingDirectory $StateDir -ErrorAction Stop
 
     $catchUp = [bool]$game.catchUp
     $limit = New-TimeSpan -Minutes ($budget + 10)
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable:$catchUp -WakeToRun -MultipleInstances IgnoreNew -ExecutionTimeLimit $limit
-    $principal = New-ScheduledTaskPrincipal -UserId $userName -LogonType Interactive -RunLevel Highest
+    if ($LinkedOnly) {
+      $limit = New-TimeSpan -Minutes $budget
+      foreach ($id in @('sr', 'genshin')) {
+        $conflictName = [string]$cfg.taskPrefix + $id
+        $conflict = Get-LinkedTaskChecked $conflictName
+        if ($conflict -and $conflict.State -ne 'Disabled' -and @($cfg.approvedConflicts) -notcontains $conflictName) { throw '发现未经确认的独立排班冲突' }
+      }
+    }
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable:$catchUp -WakeToRun -MultipleInstances IgnoreNew -ExecutionTimeLimit $limit -ErrorAction Stop
+    $principal = New-ScheduledTaskPrincipal -UserId $userName -LogonType Interactive -RunLevel Highest -ErrorAction Stop
 
     if ($DryRun.IsPresent) {
       $entry.action = 'would-register'

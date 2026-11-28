@@ -1,6 +1,6 @@
 {
   "name": "dsh-game-daily",
-  "version": "0.3.13",
+  "version": "0.3.14-linked.0",
   "description": "DSH 插件：游戏日常代理（原神 / 崩坏3 / 星穹铁道 / 绝区零）——设置页逐游戏开关、每游戏排班、到点自动执行并汇报结果",
   "keywords": [
     "dsh",
@@ -37,6 +37,7 @@
     "automation",
     "tools",
     "skills",
+    "docs",
     "locale",
     "icon.svg",
     "README.md",
@@ -61,8 +62,10 @@
     }
   },
   "scripts": {
-    "test": "node test/smoke.mjs",
-    "prepublishOnly": "node test/smoke.mjs"
+    "test": "node test/run.mjs",
+    "test:linked": "node --test test/linked*.test.mjs",
+    "check": "node test/check-syntax.mjs",
+    "prepublishOnly": "node test/run.mjs"
   },
   "publishConfig": {
     "access": "public"

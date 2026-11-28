@@ -7,6 +7,14 @@ window.__ModuleLoader__.load({
 
     const dictionaries = {
       zh: {
+        linkedTitle: '联动日常 · 先星铁后原神',
+        linkedHint: '只有星铁完整运行成功并确认清理完成，才启动原神当前选中的一条龙。保存不注册任务。',
+        linkedEnable: '启用联动排班', linkedSave: '保存联动设置', linkedRegister: '确认并应用排班', linkedRun: '确认并真实运行一次', linkedStop: '停止并清理本轮',
+        linkedPrepare: '准备项（仅对明确清单生效）', linkedServices: '服务名，每行一项；可选项以 ? 开头', linkedPrograms: '程序完整 exe 路径，每行一项；可选项以 ? 开头',
+        linkedPower: '检查并设置高性能', linkedSleep: '检查并设置插电不关屏、不睡眠', linkedDim: '保存亮度并调暗，结束后恢复', linkedBrightness: '目标亮度（0–100）',
+        linkedRecovery: '亮度仅在仍为本轮设置值时恢复；电源、已停服务和程序保持改变。程序只尝试正常关闭，无法退出则按关键项规则中止。',
+        linkedSr: '星铁超时（分钟）', linkedGenshin: '原神超时（分钟）', linkedOuter: '外层时限（分钟）', linkedConflict: '独立排班冲突', linkedNoConflict: '未发现已知独立排班冲突（不覆盖其他任务）',
+        linkedConfirm: '此操作将真实启动游戏或修改 Windows 排班，并按下列清单准备系统。请核对：', linkedSaveFirst: '请先保存联动设置再执行', linkedSaved: '联动配置已保存，尚未应用排班', linkedResult: '最近联动结果', linkedRegistration: '排班注册结果',
         nav: '游戏日常',
         title: '游戏日常',
         subtitle: '为每个游戏设定每日自动执行时间，到点自动跑日常，跑完向你汇报。',
@@ -87,6 +95,14 @@ window.__ModuleLoader__.load({
         updateRestartHint: '更新完成后需要重启 DSH 桌面端才能加载新代码。',
       },
       en: {
+        linkedTitle: 'Linked daily · Star Rail → Genshin',
+        linkedHint: 'Genshin uses the currently selected One Dragon only after a successful full Star Rail run and verified cleanup. Saving does not register a task.',
+        linkedEnable: 'Enable linked schedule', linkedSave: 'Save linked settings', linkedRegister: 'Confirm and apply schedule', linkedRun: 'Confirm and run real games', linkedStop: 'Stop and clean up this run',
+        linkedPrepare: 'Preparation (explicit allowlist only)', linkedServices: 'Exact service names, one per line; prefix optional items with ?', linkedPrograms: 'Full exe paths, one per line; prefix optional items with ?',
+        linkedPower: 'Check and set high performance', linkedSleep: 'Check and disable AC display/sleep timeout', linkedDim: 'Save, dim and restore brightness', linkedBrightness: 'Target brightness (0–100)',
+        linkedRecovery: 'Restore brightness only if it still matches the applied value. Power, stopped services and programs stay changed. Programs receive a normal close request only.',
+        linkedSr: 'Star Rail timeout (min)', linkedGenshin: 'Genshin timeout (min)', linkedOuter: 'Outer limit (min)', linkedConflict: 'Independent schedule conflict', linkedNoConflict: 'No known independent schedule conflict (other tasks are kept)',
+        linkedConfirm: 'This will run real games or change Windows scheduling and prepare the system using the following settings. Review:', linkedSaveFirst: 'Save linked settings first', linkedSaved: 'Linked settings saved; schedule not applied', linkedResult: 'Latest linked result', linkedRegistration: 'Schedule registration result',
         nav: 'Game Daily',
         title: 'Game Daily',
         subtitle: 'Schedule each game’s daily run; the run happens automatically and reports back.',
@@ -540,6 +556,77 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function LinkedPanel({ t, view, reload }) {
+      const [draft, setDraft] = React.useState(view.config);
+      const [dirty, setDirty] = React.useState(false);
+      const [busy, setBusy] = React.useState(false);
+      const [message, setMessage] = React.useState('');
+      const [serviceText, setServiceText] = React.useState('');
+      const [programText, setProgramText] = React.useState('');
+      React.useEffect(() => {
+        if (dirty) return;
+        setDraft(view.config);
+        setServiceText(view.config.preparation.services.map((row) => `${row.critical ? '' : '?'}${row.name}`).join('\n'));
+        setProgramText(view.config.preparation.programs.map((row) => `${row.critical ? '' : '?'}${row.path}`).join('\n'));
+      }, [view.digest, dirty]);
+      const change = (patch) => { setDraft((value) => ({ ...value, ...patch })); setDirty(true); setMessage(''); };
+      const preparation = (patch) => change({ preparation: { ...draft.preparation, ...patch } });
+      const parseLines = (text, program) => text.split(/\r?\n/).map((row) => row.trim()).filter(Boolean).map((line) => {
+        const critical = !line.startsWith('?');
+        const value = critical ? line : line.slice(1).trim();
+        return program ? { name: value.split(/[\\/]/).pop(), path: value, critical } : { name: value, critical };
+      });
+      const perform = async (action) => {
+        if (busy) return;
+        if (action !== 'save' && action !== 'stop' && dirty) { setMessage(t('linkedSaveFirst')); return; }
+        if (action === 'register' || action === 'run') {
+          const explanation = `${t('linkedConfirm')}\n${JSON.stringify(draft, null, 2)}\n${t('linkedConflict')}: ${(view.conflicts || []).join(', ') || '—'}`;
+          if (!window.confirm(explanation)) return;
+        }
+        setBusy(true);
+        try {
+          const payload = action === 'save'
+            ? { config: { ...draft, preparation: { ...draft.preparation, services: parseLines(serviceText), programs: parseLines(programText, true) } } }
+            : action === 'stop' ? { runId: view.latest?.runId } : { digest: view.digest, confirmed: true, conflictConfirmed: true };
+          const value = await api(`/linked/${action}`, { method: 'POST', body: JSON.stringify(payload) });
+          if (action === 'save') setDirty(false);
+          setMessage(action === 'save' ? t('linkedSaved') : value.error || value.note || `✓ ${action}`);
+          await reload(true);
+        } catch (error) { setMessage(error.message || String(error)); }
+        finally { setBusy(false); }
+      };
+      const number = (label, key) => h('div', { className: 'gd-field' }, h('label', null, label), h('input', { type: 'number', min: 5, max: 1440, value: draft.timeouts[key], onChange: (event) => change({ timeouts: { ...draft.timeouts, [key]: Number(event.target.value) } }) }));
+      const latest = view.latest;
+      return h('section', { className: 'gd-card', 'aria-label': t('linkedTitle') },
+        h('h3', null, t('linkedTitle')), h('p', { className: 'gd-hint' }, t('linkedHint')),
+        h(ToggleRow, { label: t('linkedEnable'), on: draft.enabled, onChange: (enabled) => change({ enabled }) }),
+        h('div', { className: 'gd-field' }, h('label', null, t('time')), h('input', { type: 'time', value: draft.schedule.time, onChange: (event) => change({ schedule: { ...draft.schedule, time: event.target.value } }) })),
+        h('div', null, [1, 2, 3, 4, 5, 6, 7].map((day) => {
+          const days = draft.schedule.weekdays === 'daily' ? [1, 2, 3, 4, 5, 6, 7] : draft.schedule.weekdays;
+          return h('label', { key: day, style: { marginRight: '12px' } }, h('input', { type: 'checkbox', checked: days.includes(day), onChange: () => { const next = days.includes(day) ? days.filter((value) => value !== day) : [...days, day].sort(); if (next.length) change({ schedule: { ...draft.schedule, weekdays: next.length === 7 ? 'daily' : next } }); } }), ['一', '二', '三', '四', '五', '六', '日'][day - 1]);
+        })),
+        h(ToggleRow, { label: t('catchUp'), on: draft.schedule.catchUp, onChange: (catchUp) => change({ schedule: { ...draft.schedule, catchUp } }) }),
+        h(ToggleRow, { label: t('foregroundGuard'), on: draft.foregroundGuard, onChange: (foregroundGuard) => change({ foregroundGuard }) }),
+        number(t('linkedSr'), 'sr'), number(t('linkedGenshin'), 'genshin'),
+        h('p', null, `${t('linkedOuter')}: ${draft.timeouts.sr + draft.timeouts.genshin + 45}`),
+        h('h4', null, t('linkedPrepare')),
+        h('label', null, t('linkedServices'), h('textarea', { rows: 3, value: serviceText, onChange: (event) => { setServiceText(event.target.value); setDirty(true); } })),
+        h('label', null, t('linkedPrograms'), h('textarea', { rows: 3, value: programText, onChange: (event) => { setProgramText(event.target.value); setDirty(true); } })),
+        h(ToggleRow, { label: t('linkedPower'), on: draft.preparation.highPerformance, onChange: (highPerformance) => preparation({ highPerformance }) }),
+        h(ToggleRow, { label: t('linkedSleep'), on: draft.preparation.preventSleep, onChange: (preventSleep) => preparation({ preventSleep }) }),
+        h(ToggleRow, { label: t('linkedDim'), on: draft.preparation.dimBrightness, onChange: (dimBrightness) => preparation({ dimBrightness }) }),
+        h('label', null, t('linkedBrightness'), h('input', { type: 'number', min: 0, max: 100, value: draft.preparation.brightness, onChange: (event) => preparation({ brightness: Number(event.target.value) }) })),
+        h('p', { className: 'gd-hint' }, t('linkedRecovery')),
+        h('p', null, view.conflicts.length ? `${t('linkedConflict')}: ${view.conflicts.join(', ')}` : t('linkedNoConflict')),
+        h('p', null, `${view.task.taskName} · ${view.task.state || '—'} · ${view.task.nextRunTime || '—'}`),
+        h('div', { className: 'gd-actions' }, ['save', 'register', 'run', 'stop'].map((action) => h('button', { key: action, className: 'gd-btn', disabled: busy || (action === 'stop' && latest?.status !== 'running'), onClick: () => perform(action) }, t({ save: 'linkedSave', register: 'linkedRegister', run: 'linkedRun', stop: 'linkedStop' }[action])))),
+        message ? h('p', { role: 'status' }, message) : null,
+        view.workerResult?.ok === false || view.launchError ? h('p', { role: 'alert' }, view.launchError?.error || view.workerResult.error) : null,
+        view.registration ? h('details', null, h('summary', null, t('linkedRegistration')), h('pre', null, JSON.stringify(view.registration, null, 2))) : null,
+        latest ? h('div', null, h('h4', null, t('linkedResult')), h('p', null, `${latest.status} · ${latest.phase} · ${latest.error || ''}`), (latest.stages || []).map((stage) => h('p', { key: stage.game }, `${stage.game}: ${stage.status} · ${stage.phase} · ${stage.cleanup?.ok ? '✓' : stage.cleanup ? '✗' : '…'} · ${stage.error || ''}`)), h('details', null, h('summary', null, latest.runId), h('pre', { style: { maxHeight: '400px', overflow: 'auto' } }, JSON.stringify(latest, null, 2)))) : null
+      );
+    }
+
     function formatTime(value) {
       const date = new Date(value);
       if (Number.isNaN(date.getTime())) return value;
@@ -833,6 +920,7 @@ window.__ModuleLoader__.load({
         ),
         error ? h('p', { className: 'gd-hint' }, `${t('error')}: ${error}`) : null,
         updateBlock,
+        state?.linked ? h(LinkedPanel, { t, view: state.linked, reload: load }) : null,
         h('div', { className: 'gd-tabs', role: 'tablist' }, tabs.map((item) =>
           h('button', {
             key: item.id,

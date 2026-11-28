@@ -2,6 +2,8 @@
 
 [简体中文](README.md) | **English**
 
+This development branch adds an opt-in linked daily card: Star Rail full run, verified success and cleanup, then BetterGI's currently selected One Dragon. Saving is separate from applying a real schedule. Only isolated tests have passed; installation and real game validation remain pending. See [the development handoff](docs/linked-handoff.md).
+
 A DSH desktop plugin that puts the daily automation of **Genshin Impact / Honkai Impact 3rd / Honkai: Star Rail** into one panel in Settings — switch games at the top, toggle a per-game daily-agent switch that is **off by default**, set a schedule per game, and once saved the plugin creates Windows Scheduled Tasks that run the daily routine unattended. When a run finishes you get a Windows notification and (optionally) a new session that reports the result.
 
 ## Install

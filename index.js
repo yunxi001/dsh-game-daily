@@ -30,6 +30,9 @@ import { resolveNodeExe } from './lib/nodeexe.mjs';
 import { ensureZzzServer, installZzzOneDragon } from './lib/zzz.mjs';
 import { m7aFacts, m7aInstallInfo } from './lib/m7a.mjs';
 import { checkForUpdate, applyUpdate, readLocalVersion } from './lib/update.mjs';
+import { normalizeLinkedConfig, validateLinkedConfig } from './lib/linked-config.mjs';
+import { linkedView, registerLinked, startLinkedWorker, linkedDigest } from './lib/linked-host.mjs';
+import { requestLinkedStop, linkedStatus } from './lib/linked-runner.mjs';
 
 export const name = 'game-daily';
 export const inject = ['webServer'];
@@ -229,6 +232,7 @@ export function apply(ctx) {
       profile: env.profile,
       dev: { devMode: env.devMode, stateDir: env.stateDir, taskPrefix: env.taskPrefix, pluginRoot: PLUGIN_ROOT },
       skillsRoot: env.skillsRoot,
+      linked: linkedView(env.stateDir, state.linked, env.taskPrefix),
       automation: {
         ...state.automation,
         taskPrefix: env.taskPrefix,
@@ -402,6 +406,32 @@ export function apply(ctx) {
   }
 
   const routes = {
+    'POST /linked/save': async (req) => {
+      await ready;
+      const body = await readBody(req);
+      const config = validateLinkedConfig(normalizeLinkedConfig(body.config));
+      store.mutate((state) => { state.linked = config; });
+      await store.writeQueue;
+      await store.save();
+      return { ok: true, linked: linkedView(env.stateDir, config, env.taskPrefix), note: '联动设置已保存；尚未注册或更改 Windows 排班' };
+    },
+    'POST /linked/register': async (req) => {
+      await ready;
+      const body = await readBody(req);
+      if (body.digest !== linkedDigest(store.get().linked)) return { ok: false, error: '配置已变化，请刷新后重新确认' };
+      return registerLinked({ stateDir: env.stateDir, config: store.get().linked, taskPrefix: env.taskPrefix, profile: env.headlessProfile, confirmed: body.confirmed, conflictConfirmed: body.conflictConfirmed, preview: body.preview === true });
+    },
+    'POST /linked/run': async (req) => {
+      await ready;
+      const body = await readBody(req);
+      if (body.digest !== linkedDigest(store.get().linked)) return { ok: false, error: '配置已变化，请刷新后重新确认' };
+      return startLinkedWorker({ stateDir: env.stateDir, config: store.get().linked, profile: env.headlessProfile, confirmed: body.confirmed });
+    },
+    'POST /linked/stop': async (req) => {
+      await ready;
+      const body = await readBody(req);
+      return requestLinkedStop(env.stateDir, body.runId);
+    },
     'GET /state': async () => {
       await ready;
       return buildState();
@@ -530,6 +560,8 @@ export function apply(ctx) {
       const body = await readBody(req);
       const gameId = body.game;
       if (!GAME_IDS.includes(gameId)) return { ok: false, error: `未知游戏：${gameId}` };
+      const linked = linkedStatus(env.stateDir);
+      if (linked?.status === 'running' && linked.stages?.some((stage) => stage.game === gameId && stage.phase !== 'done')) return requestLinkedStop(env.stateDir, linked.runId);
       return stopRun({ stateDir: env.stateDir, gameId });
     },
 
