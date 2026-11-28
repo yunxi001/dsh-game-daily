@@ -15,6 +15,7 @@ window.__ModuleLoader__.load({
         linkedRecovery: '亮度仅在仍为本轮设置值时恢复；电源、已停服务和程序保持改变。程序只尝试正常关闭，无法退出则按关键项规则中止。',
         linkedSr: '星铁超时（分钟）', linkedGenshin: '原神超时（分钟）', linkedOuter: '外层时限（分钟）', linkedConflict: '独立排班冲突', linkedNoConflict: '未发现已知独立排班冲突（不覆盖其他任务）',
         linkedConfirm: '此操作将真实启动游戏或修改 Windows 排班，并按下列清单准备系统。请核对：', linkedSaveFirst: '请先保存联动设置再执行', linkedSaved: '联动配置已保存，尚未应用排班', linkedResult: '最近联动结果', linkedRegistration: '排班注册结果',
+        linkedFinishing: '等待 BetterGI 完成收工并退出',
         nav: '游戏日常',
         title: '游戏日常',
         subtitle: '为每个游戏设定每日自动执行时间，到点自动跑日常，跑完向你汇报。',
@@ -103,6 +104,7 @@ window.__ModuleLoader__.load({
         linkedRecovery: 'Restore brightness only if it still matches the applied value. Power, stopped services and programs stay changed. Programs receive a normal close request only.',
         linkedSr: 'Star Rail timeout (min)', linkedGenshin: 'Genshin timeout (min)', linkedOuter: 'Outer limit (min)', linkedConflict: 'Independent schedule conflict', linkedNoConflict: 'No known independent schedule conflict (other tasks are kept)',
         linkedConfirm: 'This will run real games or change Windows scheduling and prepare the system using the following settings. Review:', linkedSaveFirst: 'Save linked settings first', linkedSaved: 'Linked settings saved; schedule not applied', linkedResult: 'Latest linked result', linkedRegistration: 'Schedule registration result',
+        linkedFinishing: 'Waiting for BetterGI to finish and exit',
         nav: 'Game Daily',
         title: 'Game Daily',
         subtitle: 'Schedule each game’s daily run; the run happens automatically and reports back.',
@@ -623,7 +625,7 @@ window.__ModuleLoader__.load({
         message ? h('p', { role: 'status' }, message) : null,
         view.workerResult?.ok === false || view.launchError ? h('p', { role: 'alert' }, view.launchError?.error || view.workerResult.error) : null,
         view.registration ? h('details', null, h('summary', null, t('linkedRegistration')), h('pre', null, JSON.stringify(view.registration, null, 2))) : null,
-        latest ? h('div', null, h('h4', null, t('linkedResult')), h('p', null, `${latest.status} · ${latest.phase} · ${latest.error || ''}`), (latest.stages || []).map((stage) => h('p', { key: stage.game }, `${stage.game}: ${stage.status} · ${stage.phase} · ${stage.cleanup?.ok ? '✓' : stage.cleanup ? '✗' : '…'} · ${stage.error || ''}`)), h('details', null, h('summary', null, latest.runId), h('pre', { style: { maxHeight: '400px', overflow: 'auto' } }, JSON.stringify(latest, null, 2)))) : null
+        latest ? h('div', null, h('h4', null, t('linkedResult')), h('p', null, `${latest.status} · ${latest.phase || ''} · ${latest.error || ''}`), (latest.stages || []).map((stage) => h('p', { key: stage.game }, `${stage.game}: ${stage.status} · ${stage.phase === 'finishing' ? t('linkedFinishing') : stage.phase} · ${stage.cleanup?.ok ? '✓' : stage.cleanup ? '✗' : '…'} · ${stage.error || ''}`)), h('details', null, h('summary', null, latest.runId), h('pre', { style: { maxHeight: '400px', overflow: 'auto' } }, JSON.stringify(latest, null, 2)))) : null
       );
     }
 

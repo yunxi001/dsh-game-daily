@@ -15,18 +15,66 @@ public class LinkedDesktop {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] public static extern IntPtr GetThreadDesktop(uint threadId);
+  [DllImport("user32.dll")] public static extern IntPtr GetProcessWindowStation();
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("kernel32.dll")] public static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32.dll", SetLastError=true)] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
+  [DllImport("advapi32.dll", SetLastError=true)] private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("advapi32.dll", SetLastError=true)] private static extern bool GetTokenInformation(IntPtr token, int type, IntPtr buffer, int size, out int length);
+  [DllImport("advapi32.dll")] private static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+  [DllImport("advapi32.dll")] private static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
+
+  public static string ObjectName(IntPtr handle) {
+    var name = new System.Text.StringBuilder(256);
+    int needed;
+    return handle != IntPtr.Zero && GetUserObjectInformation(handle, 2, name, 512, out needed) ? name.ToString() : null;
+  }
+  public static int Integrity(IntPtr process) {
+    IntPtr token;
+    if (!OpenProcessToken(process, 8, out token)) return -1;
+    try {
+      int size;
+      GetTokenInformation(token, 25, IntPtr.Zero, 0, out size);
+      if (size <= 0) return -1;
+      IntPtr data = Marshal.AllocHGlobal(size);
+      try {
+        if (!GetTokenInformation(token, 25, data, size, out size)) return -1;
+        IntPtr sid = Marshal.ReadIntPtr(data);
+        int count = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+        return count > 0 ? Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(count - 1))) : -1;
+      } finally { Marshal.FreeHGlobal(data); }
+    } finally { CloseHandle(token); }
+  }
 }
 '@
 function Snapshot {
-  @(Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object {
-    $birth = if ($_.CreationDate) { ([datetime]$_.CreationDate).ToUniversalTime().ToString('o') } else { '' }
-    $createdAt = if ($_.CreationDate) { ([datetime]$_.CreationDate).ToUniversalTime().Subtract([datetime]'1970-01-01').TotalMilliseconds } else { $null }
-    [ordered]@{ pid=[int]$_.ProcessId; parent=[int]$_.ParentProcessId; name=[string]$_.Name; path=[string]$_.ExecutablePath; birth=$birth; createdAt=$createdAt }
-  })
+  if (-not ('LinkedJob' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'linked-job.cs') }
+  [LinkedJob]::Processes($true)
+}
+function JobName([string]$id) {
+  if ($id -notmatch '^[0-9a-fA-F-]{36}$') { throw '联动进程容器编号无效' }
+  'Global\DshGameDailyLinked-' + $id
 }
 try {
   $value = switch ($Action) {
-    'snapshot' { @{ok=$true; processes=@(Snapshot)} }
+    'job-create' {
+      Add-Type -Path (Join-Path $PSScriptRoot 'linked-job.cs')
+      $parentPid = ([LinkedJob]::Processes($false) | Where-Object { $_.pid -eq $PID }).parent
+      if ($parentPid -ne [int]$request.workerPid) { throw '联动进程容器只能绑定当前工作进程' }
+      [LinkedJob]::ContainWorker((JobName $request.jobId), $parentPid)
+      @{ok=$true}
+    }
+    'snapshot' {
+      $result = @{ok=$true; processes=@(Snapshot)}
+      if ($request.jobId) {
+        $members = [LinkedJob]::Members((JobName $request.jobId))
+        $result.jobGone = $null -eq $members
+        $result.jobMembers = @($members | Where-Object { $_ -ne $PID -and $_ -ne $request.workerPid })
+      }
+      $result
+    }
     'preflight' {
       $power = New-Object LinkedDesktop+Power
       if (-not [LinkedDesktop]::GetSystemPowerStatus([ref]$power) -or $power.AC -ne 1) { throw '未连接交流电源或无法读取电源状态' }
@@ -123,16 +171,30 @@ try {
       @{ok=$true; focused=([LinkedDesktop]::GetForegroundWindow() -eq $window -or [LinkedDesktop]::SetForegroundWindow($window))}
     }
     'input-idle' {
-      # 锁屏或切换桌面时，零值不能证明输入已释放。
-      $desktop = [LinkedDesktop]::OpenInputDesktop(0, $false, 1)
+      # 查询须满足活动桌面和 UIPI 前提，否则 GetAsyncKeyState 的零值也可能表示访问失败。
+      $desktop = [LinkedDesktop]::OpenInputDesktop(0, $false, 9)
       if ($desktop -eq [IntPtr]::Zero) { throw '无法读取交互桌面输入状态' }
       try {
-        $name = New-Object Text.StringBuilder 256
-        $needed = 0
-        if (-not [LinkedDesktop]::GetUserObjectInformation($desktop, 2, $name, 512, [ref]$needed) -or $name.ToString() -ne 'Default') { throw '当前桌面无法核验输入状态' }
+        if ([LinkedDesktop]::ObjectName([LinkedDesktop]::GetProcessWindowStation()) -ne 'WinSta0' -or [LinkedDesktop]::ObjectName($desktop) -ne 'Default' -or [LinkedDesktop]::ObjectName([LinkedDesktop]::GetThreadDesktop([LinkedDesktop]::GetCurrentThreadId())) -ne 'Default') { throw '当前桌面无法核验输入状态' }
+        $foreground = [LinkedDesktop]::GetForegroundWindow()
+        [uint32]$foregroundPid = 0
+        $thread = [LinkedDesktop]::GetWindowThreadProcessId($foreground, [ref]$foregroundPid)
+        if (-not $thread -or [LinkedDesktop]::ObjectName([LinkedDesktop]::GetThreadDesktop($thread)) -ne 'Default') { throw '无法核验前台窗口所属桌面' }
+        $foregroundProcess = [LinkedDesktop]::OpenProcess(4096, $false, $foregroundPid)
+        if ($foregroundProcess -eq [IntPtr]::Zero) { throw '无法读取前台进程权限' }
+        try {
+          $callerIntegrity = [LinkedDesktop]::Integrity([LinkedDesktop]::GetCurrentProcess())
+          $foregroundIntegrity = [LinkedDesktop]::Integrity($foregroundProcess)
+          if ($callerIntegrity -lt 0 -or $foregroundIntegrity -lt 0 -or $callerIntegrity -lt $foregroundIntegrity) { throw '前台进程权限无法核验，输入状态未知' }
+        } finally { [LinkedDesktop]::CloseHandle($foregroundProcess) | Out-Null }
         $idle = $true
         foreach ($key in 1..254) { if ([LinkedDesktop]::GetAsyncKeyState($key) -lt 0) { $idle = $false; break } }
-        @{ok=$true; idle=$idle}
+        $after = [LinkedDesktop]::OpenInputDesktop(0, $false, 9)
+        if ($after -eq [IntPtr]::Zero) { throw '采样时交互桌面发生变化' }
+        try {
+          if ([LinkedDesktop]::ObjectName($after) -ne 'Default' -or [LinkedDesktop]::GetForegroundWindow() -ne $foreground) { throw '采样时桌面或前台窗口已变化' }
+        } finally { [LinkedDesktop]::CloseDesktop($after) | Out-Null }
+        @{ok=$true; observed=$true; idle=$idle}
       } finally { [LinkedDesktop]::CloseDesktop($desktop) | Out-Null }
     }
     default { throw '未知系统操作' }

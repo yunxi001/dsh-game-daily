@@ -8,7 +8,8 @@ import { defaultLinkedConfig, normalizeLinkedConfig, validateLinkedConfig, outer
 import { linkedStatus, requestLinkedStop, validateM7aResult } from '../lib/linked-runner.mjs';
 import { authorizeLinked, checkLinkedAuthorization, linkedTaskPlan } from '../lib/linked-host.mjs';
 import { acquireRunLock, ownsRunLock } from '../lib/run-lock.mjs';
-import { discoverOwned, selectedBettergiConfig } from '../lib/linked-runtime.mjs';
+import { selectedBettergiConfig } from '../lib/linked-runtime.mjs';
+import { writeJson } from '../lib/report.mjs';
 import { startRun } from '../lib/runner.mjs';
 import { fixture } from './fixtures/linked.mjs';
 
@@ -115,16 +116,8 @@ test('无法读取锁进程创建时间时不认定死亡', () => {
 test('持有联动锁时，单游戏也不能启动；非法共享锁被拒绝', async () => {
   const f = fixture(); try { const lease = acquireRunLock(f.stateDir); const report = await startRun({ gameId: 'sr', stateDir: f.stateDir }); assert.equal(report.ok, false); assert.match(report.error, /持锁/); assert.equal((await startRun({ gameId: 'sr', stateDir: f.stateDir, lease: {} })).ok, false); lease.release(); } finally { f.dispose(); }
 });
-test('进程归属只继承当前匹配父进程，拒绝预存或复用 PID', () => {
-  const parent = { pid: 1, birth: 'a', createdAt: 10, path: 'C:\\root.exe' };
-  const child = { pid: 2, parent: 1, birth: 'b', createdAt: 11, path: 'C:\\child.exe' };
-  assert.equal(discoverOwned([parent, child], [parent]).length, 2);
-  assert.equal(discoverOwned([{ ...parent, birth: 'new' }, child], [parent]).length, 1);
-  assert.equal(discoverOwned([parent, { ...child, createdAt: 9 }], [parent]).length, 1);
-  assert.equal(discoverOwned([child], [parent]).length, 1);
-});
 test('BetterGI 每次读当前选择，不默认选“日常”或“默认配置”', () => {
-  const f = fixture(); try { const dir = path.join(f.stateDir, 'User'); fs.mkdirSync(path.join(dir, 'OneDragon'), { recursive: true }); for (const name of ['打本', '材料']) fs.writeFileSync(path.join(dir, 'OneDragon', `${name}.json`), '{}'); for (const name of ['打本', '材料']) { fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ selectedOneDragonFlowConfigName: name })); assert.equal(selectedBettergiConfig(f.stateDir), name); } fs.writeFileSync(path.join(dir, 'config.json'), '{}'); assert.throws(() => selectedBettergiConfig(f.stateDir)); } finally { f.dispose(); }
+  const f = fixture(); try { const dir = path.join(f.stateDir, 'User'); fs.mkdirSync(path.join(dir, 'OneDragon'), { recursive: true }); for (const name of ['打本', '材料']) writeJson(path.join(dir, 'OneDragon', `${name}.json`), { Name: name, CompletionAction: '关闭软件' }); for (const name of ['打本', '材料']) { fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ selectedOneDragonFlowConfigName: name })); assert.equal(selectedBettergiConfig(f.stateDir), name); } fs.writeFileSync(path.join(dir, 'config.json'), '{}'); assert.throws(() => selectedBettergiConfig(f.stateDir)); } finally { f.dispose(); }
 });
 test('授权绑定确切清单与 scope，修改后失效', () => {
   const f = fixture(); try { assert.throws(() => authorizeLinked(f.stateDir, f.config, 'run', false)); authorizeLinked(f.stateDir, f.config, 'run', true); assert.doesNotThrow(() => checkLinkedAuthorization(f.stateDir, f.config, 'run')); assert.throws(() => checkLinkedAuthorization(f.stateDir, f.config, 'schedule')); f.config.preparation.services = [{ name: 'NewService', critical: true }]; assert.throws(() => checkLinkedAuthorization(f.stateDir, f.config, 'run')); } finally { f.dispose(); }
@@ -187,4 +180,96 @@ test('当轮清理失败写入待恢复，下一轮先恢复且失败时不准�
     assert.equal((await f.run()).ok, false);
     assert.deepEqual(f.events, ['recover']);
   } finally { f.dispose(); }
+});
+for (const operation of ['写入', '重命名']) test(`迁移旧待恢复轮次的${operation}失败时，保留唯一旧 latest`, async () => {
+  const f = fixture({ recoverOk: false });
+  try {
+    const dir = path.join(f.stateDir, 'linked');
+    const latest = path.join(dir, 'latest.json');
+    const pending = path.join(dir, 'pending-recovery.json');
+    const old = { runId: 'old-run', status: 'running', stages: [{ game: 'sr' }] };
+    writeJson(latest, old);
+    const oldText = fs.readFileSync(latest, 'utf8');
+    const failWrite = (file, row) => {
+      if (file !== pending) return writeJson(file, row);
+      if (operation === '重命名') fs.writeFileSync(`${pending}.tmp-${process.pid}`, JSON.stringify(row));
+      throw Object.assign(new Error(`模拟${operation}失败`), { code: 'EACCES' });
+    };
+    assert.match((await f.run({ writeRecord: failWrite })).error, /失败/);
+    assert.equal(fs.readFileSync(latest, 'utf8'), oldText);
+    assert.equal(fs.existsSync(pending), false);
+    assert.deepEqual(f.events, []);
+    assert.equal((await f.run()).ok, false);
+    assert.deepEqual(f.events, ['recover']);
+  } finally { f.dispose(); }
+});
+test('旧状态已迁移而进程中断时，下一轮从待恢复副本继续', async () => {
+  const f = fixture({ recoverOk: false });
+  try {
+    const dir = path.join(f.stateDir, 'linked');
+    writeJson(path.join(dir, 'pending-recovery.json'), { runId: 'interrupted-run', status: 'running', stages: [{ game: 'sr', launchIntent: true }] });
+    writeJson(path.join(dir, 'latest.json'), { runId: 'older-view', status: 'success', stages: [] });
+    assert.equal((await f.run()).ok, false);
+    assert.deepEqual(f.events, ['recover']);
+  } finally { f.dispose(); }
+});
+test('阶段写盘失败时仍执行清理和恢复，并在下一轮保留凭据', async () => {
+  const f = fixture({ recoverOk: false });
+  try {
+    const attempt = await f.run({ writeRecord(file, row) {
+      if (row.phase === 'sr:cleanup' || row.phase === 'restoring' || row.phase === 'done') throw new Error('模拟磁盘不可写');
+      writeJson(file, row);
+    } });
+    assert.equal(attempt.ok, false);
+    assert.ok(f.events.includes('cleanup:sr'));
+    assert.ok(f.events.includes('restore'));
+    assert.ok(!f.events.includes('start:genshin'));
+    f.events.length = 0;
+    assert.equal((await f.run()).ok, false);
+    assert.deepEqual(f.events, ['recover']);
+  } finally { f.dispose(); }
+});
+test('BetterGI 收工等待跨过两秒后才进入清理，清理期间阶段尚未标为成功', async () => {
+  const f = fixture();
+  try {
+    const poll = f.runtime.poll;
+    const cleanup = f.runtime.cleanup;
+    const clock = [];
+    f.runtime.poll = async (game, handle) => {
+      const base = await poll(game, handle);
+      if (game !== 'genshin') return base;
+      clock.push(f.now());
+      return clock.length < 5 ? { ...base, gameStartedAt: clock[0], done: false, status: 'finishing' } : base;
+    };
+    f.runtime.cleanup = async (game, handle) => {
+      if (game === 'genshin') {
+        assert.ok(f.now() - clock[0] >= 4000);
+        const stage = linkedStatus(f.stateDir).stages.find((entry) => entry.game === 'genshin');
+        assert.equal(stage.status, 'running');
+        assert.equal(stage.phase, 'cleanup');
+      }
+      return cleanup(game, handle);
+    };
+    assert.equal((await f.run()).ok, true);
+  } finally { f.dispose(); }
+});
+for (const [trigger, marker] of [['manual', 'pending-recovery.json'], ['schedule', 'latest.json'], ['manual', 'brightness.json']]) test(`单游戏 ${trigger} 获取锁后被 ${marker} 阻断`, async () => {
+  const f = fixture({ cleanupOk: false });
+  let lease;
+  try {
+    const linked = await f.run();
+    assert.equal(linked.ok, false);
+    const dir = path.join(f.stateDir, 'linked');
+    if (marker !== 'pending-recovery.json') fs.unlinkSync(path.join(dir, 'pending-recovery.json'));
+    if (marker === 'brightness.json') {
+      writeJson(path.join(dir, 'latest.json'), { runId: linked.runId, status: 'success', stages: [] });
+      writeJson(path.join(dir, marker), { original: 80, applied: 5 });
+    }
+    // 即使门禁失效也不会启动游戏。旧入口会先因这个夹具运行标记被拒绝。
+    writeJson(path.join(f.stateDir, 'automation', 'runner-sr.pid'), { pid: process.pid });
+    lease = acquireRunLock(f.stateDir, { identity: () => 'fixture-single' });
+    const result = await startRun({ gameId: 'sr', mode: 'real', stateDir: f.stateDir, trigger, lease });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /联动待恢复/);
+  } finally { lease?.release(); f.dispose(); }
 });

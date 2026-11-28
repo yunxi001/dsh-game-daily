@@ -25,7 +25,7 @@ export function fixture(options = {}) {
       const result = game === 'sr' ? {
         done: true, gameStartedAt: startedAt, running: false, exitCode: 0,
         record: { run_id: handle.runId, task: 'main', status: 'success', exit_code: 0, pid: 200, pid_create_time: time / 1000, started_at: new Date(time).toISOString(), ended_at: new Date(time).toISOString() },
-      } : { done: true, gameStartedAt: startedAt, running: false, status: 'success', runId: handle.runId, config: handle.config, since: handle.logSince };
+      } : { done: true, gameStartedAt: startedAt, running: false, status: 'success', exitCode: 0, outputClosed: true, processExited: true, runId: handle.runId, config: handle.config, since: handle.logSince };
       if (game === 'sr' && options.result) Object.assign(result, options.result(result));
       if (game === 'genshin' && options.genshin) Object.assign(result, options.genshin(result));
       return result;

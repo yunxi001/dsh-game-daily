@@ -16,7 +16,7 @@ function adapterFixture({ badInstall = false } = {}) {
   fs.mkdirSync(path.join(root, 'logs', 'runs'), { recursive: true });
   fs.mkdirSync(path.join(root, 'log'), { recursive: true });
   writeJson(path.join(root, 'User', 'config.json'), { selectedOneDragonFlowConfigName: '打本' });
-  writeJson(path.join(root, 'User', 'OneDragon', '打本.json'), {});
+  writeJson(path.join(root, 'User', 'OneDragon', '打本.json'), { Name: '打本', CompletionAction: '关闭游戏和软件' });
   for (const name of ['m7a.exe', 'BetterGI.exe', 'March7th Assistant.exe']) fs.writeFileSync(path.join(root, name), '');
   const key = 'DSH_GAME_DAILY_M7A_ROOT';
   const prior = process.env[key];
@@ -35,9 +35,9 @@ function adapterFixture({ badInstall = false } = {}) {
     if (f.failAction === action) throw new Error('模拟权限不足');
     if (action === 'snapshot') {
       if (f.snapshotError) throw new Error('模拟进程快照失败');
-      return { ok: true, processes: f.incompleteSnapshot ? null : [...processes] };
+      return { ok: true, processes: f.incompleteSnapshot ? null : [...processes], jobMembers: request.jobId ? (f.members || processes.filter((item) => item.inJob).map((item) => item.pid)) : undefined, jobGone: f.jobGone === true };
     }
-    if (action === 'input-idle') return { ok: true, idle: f.inputIdle !== false };
+    if (action === 'input-idle') return { ok: true, observed: f.inputObserved !== false, idle: f.inputIdle !== false };
     if (action === 'brightness') {
       if (request.set) brightness = request.value;
       return { ok: true, value: brightness, instance: 'screen-1' };
@@ -55,8 +55,8 @@ function adapterFixture({ badInstall = false } = {}) {
         calls.push({ action: 'launch', exe, args });
         child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.pid = 100;
         const createdAt = Date.now();
-        processes.push({ pid: 100, parent: process.pid, path: exe, name: path.basename(exe), birth: new Date(createdAt).toISOString(), createdAt });
-        processes.push({ pid: 101, parent: 100, path: 'C:\\Game\\StarRail.exe', name: exe.endsWith('m7a.exe') ? 'StarRail.exe' : 'YuanShen.exe', birth: new Date(createdAt).toISOString(), createdAt });
+        processes.push({ pid: 100, parent: process.pid, path: exe, name: path.basename(exe), birth: new Date(createdAt).toISOString(), createdAt, inJob: true });
+        processes.push({ pid: 101, parent: 100, path: 'C:\\Game\\StarRail.exe', name: exe.endsWith('m7a.exe') ? 'StarRail.exe' : 'YuanShen.exe', birth: new Date(createdAt).toISOString(), createdAt, inJob: true });
         f.afterLaunch?.();
         return child;
       },
@@ -74,6 +74,14 @@ function writeM7aRecord(f, handle, changes = {}) {
 
 const selection = (name) => `[08:00:00 INF] 启用一条龙配置：${name}\n`;
 const finish = '[08:01:00 INF] 一条龙和配置组任务结束\n';
+function exitBettergi(f, code = 0) {
+  f.processes.splice(f.processes.findIndex((row) => row.pid === 100), 1);
+  f.getChild().emit('exit', code);
+}
+function closeBettergi(f, code = 0) {
+  exitBettergi(f, code);
+  f.getChild().emit('close', code);
+}
 
 test('三轮准备与亮度恢复保留同一原值，不操作空服务清单', async () => {
   const f = adapterFixture(); try {
@@ -153,33 +161,38 @@ test('BetterGI 旧日志、截断、轮转及外部新写入不参与判定，�
     stream.write(selection('打本') + '[08:00:30 INF] 一条龙任务执行: 1/2\n' + finish.slice(0, -1));
     assert.equal((await f.runtime.poll('genshin', handle, f.ctx)).done, false);
     stream.write('\n');
+    const finishing = await f.runtime.poll('genshin', handle, f.ctx);
+    assert.equal(finishing.status, 'finishing');
+    assert.equal(finishing.done, false);
+    closeBettergi(f);
     const result = await f.runtime.poll('genshin', handle, f.ctx);
     assert.equal(result.status, 'success'); assert.equal(result.since, handle.logSince);
     assert.equal(readJsonSafe(path.join(f.stateDir, 'linked', f.ctx.runId, 'genshin-evidence.json')).source, 'stdout');
   } finally { f.dispose(); }
 });
 test('BetterGI 本轮错误即使有结束标记也不成功', async () => {
-  const f = adapterFixture(); try { const handle = await f.runtime.start('genshin', f.ctx); f.getChild().stdout.write(selection('打本') + '[08:00:30 ERR] 失败\n' + finish); assert.equal((await f.runtime.poll('genshin', handle, f.ctx)).status, 'failed'); } finally { f.dispose(); }
+  const f = adapterFixture(); try { const handle = await f.runtime.start('genshin', f.ctx); f.getChild().stdout.write(selection('打本') + '[08:00:30 ERR] 失败\n' + finish); closeBettergi(f); assert.equal((await f.runtime.poll('genshin', handle, f.ctx)).status, 'failed'); } finally { f.dispose(); }
 });
 for (const [name, output] of [['配置名前缀', selection('打本2') + finish], ['重复配置启动', selection('打本') + selection('打本') + finish], ['仅进度计数', '[08:00:00 INF] 一条龙任务执行: 1/2\n' + finish]]) test(`BetterGI 拒绝${name}`, async () => {
-  const f = adapterFixture(); try { const handle = await f.runtime.start('genshin', f.ctx); f.getChild().stdout.write(output); assert.equal((await f.runtime.poll('genshin', handle, f.ctx)).status, 'unknown'); } finally { f.dispose(); }
+  const f = adapterFixture(); try { const handle = await f.runtime.start('genshin', f.ctx); f.getChild().stdout.write(output); closeBettergi(f); assert.equal((await f.runtime.poll('genshin', handle, f.ctx)).status, 'unknown'); } finally { f.dispose(); }
 });
 test('本轮外 BetterGI 并发出现时即使有完成输出也拒绝', async () => {
   const f = adapterFixture(); try {
     const handle = await f.runtime.start('genshin', f.ctx);
     f.getChild().stdout.write(selection('打本') + finish);
     f.processes.push({ pid: 200, parent: 0, name: 'BetterGI.exe', path: handle.exe, birth: 'external', createdAt: Date.now() });
-    await assert.rejects(() => f.runtime.poll('genshin', handle, f.ctx), /归属不明/);
+    await assert.rejects(() => f.runtime.poll('genshin', handle, f.ctx), /容器外/);
   } finally { f.dispose(); }
 });
 for (const scenario of ['owned', 'reused', 'unknown', 'permission']) test(`清理适配：${scenario}`, async () => {
   const f = adapterFixture(); try {
     const handle = await f.runtime.start('sr', f.ctx);
     const item = f.processes.pop();
-    f.processes.push(scenario === 'reused' ? { ...item, birth: 'reused' } : item);
+    f.processes.push(scenario === 'reused' ? { ...item, birth: 'reused', inJob: false } : item);
     if (scenario === 'unknown') {
       handle.owned = handle.owned.filter((row) => row.pid !== item.pid);
       f.processes[1].parent = 0;
+      f.processes[1].inJob = false;
       writeJson(path.join(f.stateDir, 'linked', f.ctx.runId, 'sr-handle.json'), handle);
     }
     if (scenario === 'permission') f.failAction = 'terminate';
@@ -253,6 +266,99 @@ test('启动后首次快照失败，已留启动意图，冷恢复不能省略�
     f.snapshotError = false;
     assert.equal((await f.runtime.cleanup('sr', f.handle, f.ctx)).ok, true);
   } finally { f.dispose(); }
+});
+test('BetterGI 的收工持续超过两秒，仍等到退出和输出关闭，尾部错误使结果失败', async () => {
+  const f = adapterFixture();
+  try {
+    const handle = await f.runtime.start('genshin', f.ctx);
+    f.getChild().stdout.write(selection('打本') + finish);
+    for (const seconds of [0, 1, 2, 3]) {
+      const result = await f.runtime.poll('genshin', handle, { ...f.ctx, now: () => Date.now() + seconds * 1000 });
+      assert.equal(result.status, 'finishing');
+      assert.equal(result.done, false);
+    }
+    exitBettergi(f);
+    assert.equal((await f.runtime.poll('genshin', handle, f.ctx)).done, false);
+    f.getChild().stdout.write('[08:01:04 ERR] 收工请求失败\n');
+    f.getChild().emit('close', 0);
+    assert.equal((await f.runtime.poll('genshin', handle, f.ctx)).status, 'failed');
+    assert.ok(!f.calls.some((row) => row.action === 'terminate'));
+  } finally { f.dispose(); }
+});
+test('BetterGI 输出已关闭但退出码非零或进程表仍在，均不得成功', async () => {
+  const f = adapterFixture();
+  try {
+    const handle = await f.runtime.start('genshin', f.ctx);
+    f.getChild().stdout.write(selection('打本') + finish);
+    f.getChild().emit('exit', 1);
+    f.getChild().emit('close', 1);
+    assert.equal((await f.runtime.poll('genshin', handle, f.ctx)).done, false);
+    f.processes.shift();
+    assert.equal((await f.runtime.poll('genshin', handle, f.ctx)).status, 'failed');
+  } finally { f.dispose(); }
+});
+for (const [label, settings, pattern] of [
+  ['内部名称不同', { Name: '其他', CompletionAction: '关闭软件' }, /内部名称不一致/],
+  ['关机', { Name: '打本', CompletionAction: '关机' }, /收工动作「关机」/],
+  ['未知动作', { Name: '打本', CompletionAction: '睡眠' }, /收工动作「睡眠」/],
+  ['不退出软件', { Name: '打本', CompletionAction: '关闭游戏' }, /无法用于联动/],
+]) test(`BetterGI 在启动前拒绝${label}`, async () => {
+  const f = adapterFixture();
+  try {
+    writeJson(path.join(f.root, 'User', 'OneDragon', '打本.json'), settings);
+    await assert.rejects(() => f.runtime.start('genshin', f.ctx), pattern);
+    assert.ok(!f.calls.some((row) => row.action === 'launch'));
+  } finally { f.dispose(); }
+});
+test('BetterGI 重名配置导致命令行选择不唯一，拒绝启动', async () => {
+  const f = adapterFixture();
+  try {
+    writeJson(path.join(f.root, 'User', 'OneDragon', '副本.json'), { Name: '打本', CompletionAction: '关机' });
+    await assert.rejects(() => f.runtime.start('genshin', f.ctx), /内部名称重复/);
+    assert.ok(!f.calls.some((row) => row.action === 'launch'));
+  } finally { f.dispose(); }
+});
+test('BetterGI 在准备与实际启动之间，或写入启动意图时发生配置变化，均阻断', async () => {
+  const before = adapterFixture();
+  const intent = adapterFixture();
+  try {
+    await before.runtime.prepare(before.ctx);
+    writeJson(path.join(before.root, 'User', 'OneDragon', '打本.json'), { Name: '打本', CompletionAction: '关闭软件' });
+    await assert.rejects(() => before.runtime.start('genshin', before.ctx), /准备后发生变化/);
+    intent.ctx.persistHandle = () => { writeJson(path.join(intent.root, 'User', 'OneDragon', '打本.json'), { Name: '打本', CompletionAction: '关闭软件' }); };
+    await assert.rejects(() => intent.runtime.start('genshin', intent.ctx), /实际启动前发生变化/);
+    assert.ok(![...before.calls, ...intent.calls].some((row) => row.action === 'launch'));
+    assert.equal((await intent.runtime.cleanup('genshin', null, intent.ctx)).skipped, true);
+  } finally { before.dispose(); intent.dispose(); }
+});
+test('容器中父进程已退出的助手仍可核验并清理，外部孤儿不认领', async () => {
+  const f = adapterFixture();
+  try {
+    const handle = await f.runtime.start('sr', f.ctx);
+    const orphan = { pid: 211, parent: 7777, path: 'C:\\fixture\\helper.exe', name: 'helper.exe', birth: 'in-job', createdAt: Date.now(), inJob: true };
+    f.processes.push(orphan, { ...orphan, pid: 212, birth: 'external', inJob: false });
+    assert.equal((await f.runtime.cleanup('sr', handle, f.ctx)).ok, true);
+    assert.ok(f.calls.some((row) => row.action === 'terminate' && row.request.pid === 211));
+    assert.deepEqual(f.processes.map((row) => row.pid), [212]);
+  } finally { f.dispose(); }
+});
+test('无法证明容器成员或输入读取能力时，拒绝启动或清理成功', async () => {
+  const before = adapterFixture();
+  const after = adapterFixture();
+  try {
+    before.failAction = 'job-create';
+    await assert.rejects(() => before.runtime.start('sr', before.ctx), /权限不足/);
+    assert.ok(!before.calls.some((row) => row.action === 'launch'));
+    const handle = await after.runtime.start('sr', after.ctx);
+    after.members = [100, 101, 999];
+    await assert.rejects(() => after.runtime.cleanup('sr', handle, after.ctx), /成员身份不完整/);
+    assert.ok(!after.calls.some((row) => row.action === 'terminate'));
+    after.members = undefined;
+    after.inputObserved = false;
+    const result = await after.runtime.cleanup('sr', handle, after.ctx);
+    assert.equal(result.ok, false);
+    assert.match(result.error, /输入状态采样条件未通过/);
+  } finally { before.dispose(); after.dispose(); }
 });
 for (const type of ['缺少', '损坏', '旧守护或 AI']) test(`恢复阻断：${type}的启动句柄`, async () => {
   const f = adapterFixture();
