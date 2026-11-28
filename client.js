@@ -16,6 +16,9 @@ window.__ModuleLoader__.load({
         linkedSr: '星铁超时（分钟）', linkedGenshin: '原神超时（分钟）', linkedOuter: '外层时限（分钟）', linkedConflict: '独立排班冲突', linkedNoConflict: '未发现已知独立排班冲突（不覆盖其他任务）',
         linkedConfirm: '此操作将真实启动游戏或修改 Windows 排班，并按下列清单准备系统。请核对：', linkedSaveFirst: '请先保存联动设置再执行', linkedSaved: '联动配置已保存，尚未应用排班', linkedResult: '最近联动结果', linkedRegistration: '排班注册结果',
         linkedFinishing: '等待 BetterGI 完成收工并退出',
+        linkedProcessHelp: '进程清理与中断恢复',
+        linkedJobClose: '最后一个联动进程容器句柄关闭时，Windows 会结束容器内全部进程，包括游戏工具在容器内启动的辅助程序。容器外进程可能需要人工核对。',
+        linkedIdentityReview: '若上次启动在身份确认前中断，请先暂停联动排班。在任务管理器「详细信息」和工具界面中核对上次的游戏、助手、启动器及辅助程序，再比对运行记录中的进程路径与启动时间。保留待恢复记录交给维护者核对。',
         nav: '游戏日常',
         title: '游戏日常',
         subtitle: '为每个游戏设定每日自动执行时间，到点自动跑日常，跑完向你汇报。',
@@ -105,6 +108,9 @@ window.__ModuleLoader__.load({
         linkedSr: 'Star Rail timeout (min)', linkedGenshin: 'Genshin timeout (min)', linkedOuter: 'Outer limit (min)', linkedConflict: 'Independent schedule conflict', linkedNoConflict: 'No known independent schedule conflict (other tasks are kept)',
         linkedConfirm: 'This will run real games or change Windows scheduling and prepare the system using the following settings. Review:', linkedSaveFirst: 'Save linked settings first', linkedSaved: 'Linked settings saved; schedule not applied', linkedResult: 'Latest linked result', linkedRegistration: 'Schedule registration result',
         linkedFinishing: 'Waiting for BetterGI to finish and exit',
+        linkedProcessHelp: 'Process cleanup and recovery',
+        linkedJobClose: 'When the last handle to the linked run’s job object closes, Windows ends every process in it, including helpers started by the game tools. Processes outside the job may need a manual check.',
+        linkedIdentityReview: 'If the previous launch stopped before process identities were verified, pause the linked schedule. In Task Manager and the game tools, check the previous run’s games, tools, launchers, and helpers against the paths and start times in the run record. Keep the pending recovery record for review.',
         nav: 'Game Daily',
         title: 'Game Daily',
         subtitle: 'Schedule each game’s daily run; the run happens automatically and reports back.',
@@ -582,7 +588,8 @@ window.__ModuleLoader__.load({
         if (busy) return;
         if (action !== 'save' && action !== 'stop' && dirty) { setMessage(t('linkedSaveFirst')); return; }
         if (action === 'register' || action === 'run') {
-          const explanation = `${t('linkedConfirm')}\n${JSON.stringify(draft, null, 2)}\n${t('linkedConflict')}: ${(view.conflicts || []).join(', ') || '—'}`;
+          const jobNotice = action === 'run' || draft.enabled ? `\n\n${t('linkedJobClose')}` : '';
+          const explanation = `${t('linkedConfirm')}\n${JSON.stringify(draft, null, 2)}\n${t('linkedConflict')}: ${(view.conflicts || []).join(', ') || '—'}${jobNotice}`;
           if (!window.confirm(explanation)) return;
         }
         setBusy(true);
@@ -619,6 +626,11 @@ window.__ModuleLoader__.load({
         h(ToggleRow, { label: t('linkedDim'), on: draft.preparation.dimBrightness, onChange: (dimBrightness) => preparation({ dimBrightness }) }),
         h('label', null, t('linkedBrightness'), h('input', { type: 'number', min: 0, max: 100, value: draft.preparation.brightness, onChange: (event) => preparation({ brightness: Number(event.target.value) }) })),
         h('p', { className: 'gd-hint' }, t('linkedRecovery')),
+        h('details', null,
+          h('summary', null, t('linkedProcessHelp')),
+          h('p', null, t('linkedJobClose')),
+          h('p', null, t('linkedIdentityReview'))
+        ),
         h('p', null, view.conflicts.length ? `${t('linkedConflict')}: ${view.conflicts.join(', ')}` : t('linkedNoConflict')),
         h('p', null, `${view.task.taskName} · ${view.task.state || '—'} · ${view.task.nextRunTime || '—'}`),
         h('div', { className: 'gd-actions' }, ['save', 'register', 'run', 'stop'].map((action) => h('button', { key: action, className: 'gd-btn', disabled: busy || (action === 'stop' && latest?.status !== 'running'), onClick: () => perform(action) }, t({ save: 'linkedSave', register: 'linkedRegister', run: 'linkedRun', stop: 'linkedStop' }[action])))),

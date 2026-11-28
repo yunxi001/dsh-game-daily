@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { apply as hostApply } from '../index.js';
 import { defaultState } from '../lib/state.mjs';
-import { linkedDigest } from '../lib/linked-host.mjs';
+import { checkLinkedAuthorization, linkedDigest } from '../lib/linked-host.mjs';
+import { normalizeLinkedConfig } from '../lib/linked-config.mjs';
+import { writeJson } from '../lib/report.mjs';
 import { fixture } from './fixtures/linked.mjs';
 
 function uiFixture(view) {
@@ -50,6 +53,32 @@ test('GUI 修改超时可保存 210/270，保存不会隐式注册', async () =>
 });
 test('GUI 真实运行与排班确认取消时不调用接口', async () => {
   const f = fixture(); try { const ui = uiFixture(viewOf(f.config)); const tree = ui.render(); for (const label of ['linkedRun', 'linkedRegister']) await ui.find(tree, (node) => node.type === 'button' && node.children.includes(label)).props.onClick(); assert.equal(ui.requests.length, 0); } finally { f.dispose(); }
+});
+test('GUI 在实际运行和启用排班确认中展示容器回收说明，并提供中断核对步骤', async () => {
+  const f = fixture();
+  try {
+    const ui = uiFixture(viewOf(f.config));
+    const prompts = [];
+    ui.sandbox.window.confirm = (prompt) => { prompts.push(prompt); return false; };
+    const tree = ui.render();
+    const help = ui.find(tree, (node) => node.type === 'details' && node.children.some((item) => item?.children?.includes('linkedProcessHelp')));
+    assert.ok(help);
+    assert.ok(ui.find(help, (node) => node.children?.includes('linkedIdentityReview')));
+    for (const label of ['linkedRun', 'linkedRegister']) {
+      await ui.find(tree, (node) => node.type === 'button' && node.children.includes(label)).props.onClick();
+    }
+    assert.equal(prompts.length, 2);
+    for (const prompt of prompts) assert.match(prompt, /linkedJobClose/);
+    assert.equal(ui.requests.length, 0);
+  } finally { f.dispose(); }
+});
+test('旧版未包含容器回收说明的授权需要重新确认', () => {
+  const f = fixture();
+  try {
+    const oldDigest = createHash('sha256').update(JSON.stringify(normalizeLinkedConfig(f.config))).digest('hex');
+    writeJson(path.join(f.stateDir, 'linked', 'authorization.json'), { digest: oldDigest, scopes: ['run', 'schedule'] });
+    for (const action of ['run', 'schedule']) assert.throws(() => checkLinkedAuthorization(f.stateDir, f.config, action), /尚未获得真实执行确认/);
+  } finally { f.dispose(); }
 });
 test('Host 保存保留旧单游戏配置，排班预览为 525，未经确认不启动', async () => {
   const f = fixture();
